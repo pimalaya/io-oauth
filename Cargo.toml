@@ -19,7 +19,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = ["client", "std"]
 client = ["dep:io-free", "dep:io-http", "io-http/client"]
-std = ["client", "dep:getrandom", "dep:pimalaya-stream", "io-http/std", "pimalaya-stream/net"]
+std = ["client", "dep:getrandom", "dep:pimalaya-stream", "io-http/std", "pimalaya-stream/net", "pimalaya-stream/time"]
 jwt-bearer = ["dep:rsa", "dep:sha1"]
 
 [[example]]

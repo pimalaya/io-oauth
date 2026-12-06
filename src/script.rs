@@ -3,13 +3,15 @@
 //!
 //! [`script`] answers each request a coroutine over io-http's [`Http`]
 //! vocabulary asks with the next canned reply, of its kind, and keeps what
-//! was asked in a [`Run`]. [`layer`] runs a coroutine through io-http's
-//! layer over a host answering no network request, for the exchanges the
-//! layer refuses before any connection. [`logged`] captures the lines a
-//! test logs, and [`assert_redirect_redacted`] checks that a redirect to a
-//! URL holding secrets shows none of them.
+//! was asked in a [`Run`]. [`script_timed`] does the same for a coroutine
+//! asking the time too, over a clock no test waits on. [`layer`] runs a
+//! coroutine through io-http's layer over a host answering no network
+//! request, for the exchanges the layer refuses before any connection.
+//! [`logged`] captures the lines a test logs, and
+//! [`assert_redirect_redacted`] checks that a redirect to a URL holding
+//! secrets shows none of them.
 
-use core::{cell::RefCell, error::Error, future::Future, pin::pin};
+use core::{cell::RefCell, error::Error, future::Future, pin::pin, time::Duration};
 
 use alloc::{
     format,
@@ -23,9 +25,11 @@ use io_free::{
     io::Io,
     net::Net,
     pump::{Pump, PumpState},
+    time::{TimeInterrupted, TimeNow, TimeSleep},
+    vocab,
 };
 use io_http::{
-    coroutine::{Http, HttpOutput, HttpSendError, HttpSendParams, HttpYield},
+    coroutine::{Http, HttpOutput, HttpSend, HttpSendError, HttpSendParams, HttpYield},
     layer::{HttpLayer, http_layer},
     rfc9110::{request::HttpRequest, response::HttpResponse, status::HttpStatusCode},
 };
@@ -181,6 +185,84 @@ fn kind(reply: Option<&HttpOutput<'static>>) -> &'static str {
         Some(HttpOutput::StreamClose(_)) => "StreamClose",
         Some(HttpOutput::RedirectDecide(_)) => "RedirectDecide",
         _ => "nothing",
+    }
+}
+
+vocab! {
+    Timed, TimedYield, TimedOutput {
+        Send(HttpSend),
+        Now(TimeNow),
+        Sleep(TimeSleep),
+    }
+}
+
+/// The vocabulary token the coroutines asking the time run with.
+pub(crate) const TIMED_IO: Io<Timed> = Io::new();
+
+/// What a scripted run over [`Timed`] gave.
+pub(crate) struct TimedRun<T> {
+    /// The output of the coroutine.
+    pub output: T,
+    /// The requests sent with `HttpSend`, in order.
+    pub requests: Vec<HttpRequest>,
+    /// The sleeps asked, in order, the interrupted one included.
+    pub sleeps: Vec<Duration>,
+}
+
+/// Runs `coroutine` against `replies`, each `HttpSend` answered with the
+/// next one, then checks every reply was asked.
+///
+/// The clock starts at zero and moves by the sleeps asked alone, none
+/// slept for real. The sleep of rank `interrupt` is answered
+/// [`TimeInterrupted`], the clock left where it was.
+pub(crate) fn script_timed<F: Future>(
+    coroutine: F,
+    replies: Vec<HttpOutput<'static>>,
+    interrupt: Option<usize>,
+) -> TimedRun<F::Output> {
+    let coroutine = pin!(coroutine);
+    let mut pump = Pump::<Timed, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+    let mut replies = replies.into_iter();
+    let mut requests = Vec::new();
+    let mut sleeps = Vec::new();
+    let mut now = Duration::ZERO;
+
+    let output = loop {
+        match pump.resume() {
+            PumpState::Yielded { request, answer } => match request {
+                TimedYield::Send(params) => {
+                    let reply = match replies.next() {
+                        Some(HttpOutput::Send(reply)) => reply,
+                        reply => panic!("expected {}, got Send", kind(reply.as_ref())),
+                    };
+
+                    requests.push(params.request);
+                    answer.reply(TimedOutput::Send(reply));
+                }
+                TimedYield::Now(()) => answer.reply(TimedOutput::Now(now)),
+                TimedYield::Sleep(duration) => {
+                    let slept = if interrupt == Some(sleeps.len()) {
+                        Err(TimeInterrupted)
+                    } else {
+                        now += duration;
+                        Ok(())
+                    };
+
+                    sleeps.push(duration);
+                    answer.reply(TimedOutput::Sleep(slept));
+                }
+            },
+            PumpState::Complete(output) => break output,
+        }
+    };
+
+    let left = replies.count();
+    assert_eq!(left, 0, "{left} replies never asked");
+
+    TimedRun {
+        output,
+        requests,
+        sleeps,
     }
 }
 

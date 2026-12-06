@@ -23,10 +23,18 @@ The client SHALL expose one method per OAuth exchange: authorization code exchan
 The client SHALL live at the crate root rather than under an RFC module, since it spans them. A future OAuth version would add its own client alongside, unified behind a version-agnostic wrapper only once one exists.
 
 ### Requirement: Device polling loop
-The client SHALL offer a blocking device-token wait that sleeps the bounded polling interval, raises it by 5 seconds on `slow_down`, keeps polling while the answer is `authorization_pending`, and fails once the bounded device code lifetime has elapsed. No sleep SHALL outlast the time left on that lifetime, and no number the server chose SHALL reach arithmetic that can panic.
+`Oauth20ClientStd::device_access_token_await` SHALL run the device access token wait coroutine (see "The wait is a coroutine" in device-grant) over a private vocabulary holding `HttpSend`, `TimeNow` and `TimeSleep`: the exchange answered by its `HttpClientStd`, the clock and the sleeps by pimalaya-stream's `TimeHost`, the client's public `time` field. The default host sleeps each interval to its end; a `TimeHost::interruptible` one SHALL end the wait with `Oauth20ClientError::DeviceAccessTokenAwaitInterrupted` once its flag is raised. `Oauth20ClientError` SHALL convert the wait's error: a failed poll is `DeviceAccessTokenRequest`, the expiry `DeviceCodeExpired`, the interruption `DeviceAccessTokenAwaitInterrupted`, whose source is `TimeInterrupted`.
+
+#### Scenario: A flag raised before the wait
+- GIVEN a std client whose `time` is interruptible, its flag raised
+- WHEN it waits for a device access token
+- THEN the wait ends with `DeviceAccessTokenAwaitInterrupted` before any poll
+
+### Requirement: An application host answers the time
+The trait pair SHALL stay over io-http's `Http` vocabulary, which holds no time request, and SHALL offer no device wait. An application running the wait on its own host SHALL pump the coroutine over a vocabulary holding `HttpSend`, `TimeNow` and `TimeSleep`, answering the last two with its clock and its timer, a cancellation answered `TimeInterrupted`.
 
 ### Requirement: Fresh connection per poll
-Each poll of `device_access_token_await` SHALL go on a fresh connection, the client closing every connection of its `HttpClientStd` before the poll (`close_connections`), authorization servers rarely keeping the socket alive between polls, while carrying over the client credentials the client already holds. The layer would otherwise reuse the connection of the previous exchange, which a server closing it as the poll arrives turns into a lost POST, never sent again.
+Each poll of `device_access_token_await` SHALL go on a fresh connection, the client closing every connection of its `HttpClientStd` before it answers the poll's exchange (`close_connections`), authorization servers rarely keeping the socket alive between polls, while carrying over the client credentials the client already holds. The layer would otherwise reuse the connection of the previous exchange, which a server closing it as the poll arrives turns into a lost POST, never sent again.
 
 #### Scenario: Two polls
 - GIVEN a server answering a first poll `authorization_pending` and keeping the connection open
@@ -60,7 +68,7 @@ When the client holds a secret, it SHALL authenticate the token requests (every 
 - THEN the registration request carries no `Authorization` header, while its token requests do
 
 ### Requirement: Clock and sleep confined here
-Reading a clock and sleeping SHALL happen in this layer only, the coroutines staying clock-free. The client SHALL offer an assertion-signing convenience filling the unset `aud`, `iat` and `exp` claims from its token endpoint and the current time, over the clock-free assertion module.
+Reading the system clock SHALL happen in this layer only, and the sleeps and the monotonic clock of the device wait SHALL be its `TimeHost`'s, asked by the coroutine: no coroutine holds a clock of its own. The client SHALL offer an assertion-signing convenience filling the unset `aud`, `iat` and `exp` claims from its token endpoint and the current time, over the clock-free assertion module.
 
 ### Requirement: The trait pair runs the exchanges
 `Oauth20Client` and `Oauth20ClientAsync` SHALL build under the `client` feature with no std, beside `Oauth20ClientError` (its `Io` variant, the redirect listener's, under `std`), `IO` and `oauth20_post`. They SHALL each require `run`, running a coroutine over io-http's `Http` vocabulary against the implementor's transport, and `token_endpoint`, and SHALL give every exchange as a default method named Target_Verb after its coroutine (`access_token_request`, `access_token_refresh`, `client_credentials_request`, `jwt_bearer_grant_request`, `jwt_bearer_client_credentials_request`, `device_auth_request`, `device_access_token_request`, `client_register`, `token_revoke`). Each exchange but `client_register` SHALL post the request `post` gives for its endpoint, unauthenticated by default, an implementor adding its client authentication there. The default `client_register` SHALL post `oauth20_post`, never what `post` gives, registration taking no client authentication (see "Client authentication"). The trait docs SHALL tell an implementor that a host answering `HttpSend` returns a 3xx response as it came, never following it (see "Redirects are errors" in coroutines). The trait docs SHALL say that the host stamps the network profile (an exchange asks with the default one, a host serving several backends setting it with `HttpYield::set_profile`), and that the coroutines read with no deadline of their own, `run` bounding each read. The async twin SHALL return `Send` futures. `Oauth20ClientError` SHALL convert io-http's `HttpSendError`, so a bare `http_send` runs on a client too.
@@ -87,7 +95,7 @@ A read of `Oauth20ClientStd` asking no deadline SHALL wait the `read_timeout` of
 A host answering the exchanges SHALL hand a 3xx response back unchanged and SHALL NOT follow it itself: following would send the request, its client credentials and its secrets included, to an origin the coroutine never chose. A coroutine for which a redirect belongs to the protocol asks io-http's `HttpRedirectDecide` before following one, and the host answers it to decide; no io-oauth exchange asks it today. The docs of `Oauth20Client` and `Oauth20ClientAsync` SHALL say both.
 
 ### Requirement: A network failure is told from a refusal
-`Oauth20ClientError::http_send_error` SHALL give the io-http `HttpSendError` of the exchange that failed, through io-http's `http_send_error`: the send variant of every exchange error, the `HttpSend` variant, or the source chain of `Transport`. It SHALL give `None` for a request refused before any byte of it was sent (`HttpSendError::is_refused`) and for every failure of OAuth's own (an error status, an OAuth error body, a redirect, a response that does not parse, an expired device code).
+`Oauth20ClientError::http_send_error` SHALL give the io-http `HttpSendError` of the exchange that failed, through io-http's `http_send_error`: the send variant of every exchange error, the `HttpSend` variant, or the source chain of `Transport`. It SHALL give `None` for a request refused before any byte of it was sent (`HttpSendError::is_refused`) and for every failure of OAuth's own (an error status, an OAuth error body, a redirect, a response that does not parse, an expired device code, an interrupted device wait).
 
 #### Scenario: A token endpoint refusing the connection
 - GIVEN a std client whose token endpoint refuses the TCP connection

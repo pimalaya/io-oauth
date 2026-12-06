@@ -10,7 +10,8 @@
 //! `authorization_pending` or `slow_down`,
 //! [`Oauth20AccessTokenErrorParams::device_poll_interval`] tells how long
 //! to wait before the caller runs a fresh coroutine; the waiting is the
-//! caller's, the std client's for its own users.
+//! caller's, or the one of the await sibling module, which loops over this
+//! poll on its host's clock.
 //!
 //! ```rust
 //! use io_free::io::Io;

@@ -25,10 +25,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   ```
 
 - **BREAKING**: Changed `Oauth20ClientStd::await_device_access_token` (now `device_access_token_await`, see below) to take the device params only, closing the client's connections before each poll instead of reconnecting with a `Tls`.
-- **BREAKING**: Removed the `rustls-ring`, `rustls-aws`, `native-tls` and `vendored` features and the anyhow dependency: an application picks its TLS provider on pimalaya-stream. `std` now pulls pimalaya-stream with `net`, and the defaults are `["client", "std"]`. Without a provider, an `https` exchange fails at its connection. A consumer naming `rustls-ring` on io-oauth names it on pimalaya-stream instead, with `net`.
+- **BREAKING**: Removed the `rustls-ring`, `rustls-aws`, `native-tls` and `vendored` features and the anyhow dependency: an application picks its TLS provider on pimalaya-stream. `std` now pulls pimalaya-stream with `net` and `time`, and the defaults are `["client", "std"]`. Without a provider, an `https` exchange fails at its connection. A consumer naming `rustls-ring` on io-oauth names it on pimalaya-stream instead, with `net`.
 - **BREAKING**: Renamed the exchanges of `client::Oauth20ClientStd`, now the default methods of `Oauth20Client` and `Oauth20ClientAsync`, Target_Verb after their coroutines, as the family's trait methods are: `request_access_token` is now `access_token_request`, `refresh_access_token` is `access_token_refresh`, `request_client_credentials` is `client_credentials_request`, `request_jwt_bearer_grant` is `jwt_bearer_grant_request`, `request_jwt_bearer_client_credentials` is `jwt_bearer_client_credentials_request`, `request_device_auth` is `device_auth_request`, `request_device_access_token` is `device_access_token_request`, `register_client` is `client_register` and `revoke_token` is `token_revoke`. Likewise `Oauth20ClientStd::await_device_access_token` is now `device_access_token_await` and `Oauth20ClientStd::sign_jwt_bearer_assertion` is `jwt_bearer_assertion_sign`.
 - **BREAKING**: Renamed the redirect listener with the crate prefix: `client::await_redirect` is now `client::oauth20_redirect_await`, and `client::await_redirect_on` is `client::oauth20_redirect_await_on`.
 - Changed `client::Oauth20ClientStd` to wrap io-http's `HttpClientStd`, its connections, read buffers and deadlines included, instead of a copy of them, and to close its connections before each device poll with `HttpClientStd::close_connections`. Its `read_timeout` and `layer` are reached through `Oauth20ClientStd::http`.
+- Changed `client::Oauth20ClientStd::device_access_token_await` to go on polling after a network failure of a poll.
+
+  The interval doubles, up to one minute, until the device code lifetime (RFC 8628 section 3.5). A refusal still ends the wait.
 - Changed the `Host` header of the std client's requests to come from io-http, the port omitted when it is the scheme's default, instead of always `host:port`.
 - **BREAKING**: Wrote every error by hand: the crate no longer depends on thiserror, and no error message repeats the message of the error it wraps, which `source()` alone returns, so a caller prints the whole cause by walking the source chain. `Oauth20ClientRegisterError::SerializeParams`, `Oauth20JwtBearerKeyError` and `Oauth20JwtBearerSignError::{Serialize, Sign}` no longer print their cause; the send and parse variants and every `Oauth20ClientError` variant but `DeviceCodeExpired`, `UrlMissingHost` and `UrlMissingPort` stay transparent.
 - **BREAKING**: Moved the random generators from the `client` feature to `std`, with the getrandom dependency: `Oauth20State::new`, `Oauth20PkceCodeVerifier::new` and the `Default` of `Oauth20State`, `Oauth20PkceCodeVerifier` and `Oauth20PkceCodeChallenge`. Under `client` alone randomness is a parameter: build the state and the verifier with `from_entropy` from 32 bytes the application drew.
@@ -43,6 +46,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Added `client::Oauth20ClientError::http_send_error`, the io-http `HttpSendError` of the exchange that failed, a refusal apart: a caller tells a network failure, worth a retry later, from a refusal of the authorization server without matching every exchange's error.
 - Added `Debug` for `client::Oauth20ClientStd`, showing neither its client secret nor the userinfo and query values of its token endpoint.
 - Added `client::IO`, the vocabulary token every exchange of `Oauth20Client` and `Oauth20ClientAsync` runs with.
+- Added I/O-free `rfc8628::token_await::oauth20_device_access_token_await` coroutine.
+
+  It polls the token endpoint to the end of the device flow on its host's clock: a host answers io-free's `TimeNow` and `TimeSleep` beside `HttpSend`. `client::Oauth20ClientStd::device_access_token_await` runs it.
+- Added `client::Oauth20ClientStd::time`, the pimalaya-stream `TimeHost` answering the device wait.
+
+  Set a `TimeHost::interruptible` one to end the wait from another thread.
+- Added `client::Oauth20ClientError::DeviceAccessTokenAwaitInterrupted`, the device wait ended by its host.
 
 ### Fixed
 

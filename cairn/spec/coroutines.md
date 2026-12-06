@@ -49,10 +49,10 @@ A request whose method or header name is not a token, whose header value holds a
 - THEN it ends with an invalid request error naming the header, and no network request was asked
 
 ### Requirement: One exchange per coroutine
-A coroutine SHALL model exactly one HTTP exchange. A flow needing several exchanges (device polling, a grant followed by a refresh) SHALL be driven by the caller, which builds a fresh coroutine per exchange.
+A coroutine SHALL model exactly one HTTP exchange, the device access token wait apart, which loops over the device token poll (see "The wait is a coroutine" in device-grant). Any other flow needing several exchanges (a grant followed by a refresh) SHALL be driven by the caller, which builds a fresh coroutine per exchange.
 
 ### Requirement: Clock-free
-The coroutine layer SHALL read no clock. Time-dependent values (the JWT `iat`, `exp` and `nbf` claims, the polling deadline) SHALL be provided by the caller, the std client being the layer allowed to read a clock.
+The coroutine layer SHALL hold no clock of its own. Time-dependent values (the JWT `iat`, `exp` and `nbf` claims) SHALL be provided by the caller, the std client being the layer allowed to read the system clock. The device access token wait alone needs the time while it runs: it SHALL ask its host's clock and its sleeps through io-free's time requests (`TimeNow`, `TimeSleep`), never the platform's.
 
 ### Requirement: URLs are shown redacted
 The message and the `Debug` of the redirect error of every coroutine SHALL show its target as io-http's `HttpUrlLog` shows it (userinfo marked `[REDACTED]@`, query values redacted behind their keys, no fragment), the `url` field keeping the target whole. A coroutine logging the URL it posts to SHALL log it the same way.
@@ -63,7 +63,7 @@ The message and the `Debug` of the redirect error of every coroutine SHALL show 
 - THEN the error shows `https://[REDACTED]@other.test/x?token=[REDACTED]`, the log the request URL redacted, and neither `hunter2`, `s3cr3t` nor the fragment appears in any of them
 
 ### Requirement: An error message says its own level once
-Every error SHALL be written by hand, with its own `Display` and `Error`, and no derive crate. A `Display` SHALL never print the error it wraps, which `source()` alone returns, so that a chain walked through `source()` says each level once; a variant holding only a cause opaque to the caller (a parser's message) MAY print it. A transparent variant (the send and parse variants of the coroutine errors, every `Oauth20ClientError` variant but `DeviceCodeExpired`, `UrlMissingHost` and `UrlMissingPort`) SHALL show its inner error's message and hand on its inner error's source.
+Every error SHALL be written by hand, with its own `Display` and `Error`, and no derive crate. A `Display` SHALL never print the error it wraps, which `source()` alone returns, so that a chain walked through `source()` says each level once; a variant holding only a cause opaque to the caller (a parser's message) MAY print it. A transparent variant (the send and parse variants of the coroutine errors, the `Request` variant of the device wait error, every `Oauth20ClientError` variant but `DeviceCodeExpired`, `DeviceAccessTokenAwaitInterrupted`, `UrlMissingHost` and `UrlMissingPort`) SHALL show its inner error's message and hand on its inner error's source.
 
 #### Scenario: A registration whose params do not serialize
 - GIVEN `Oauth20ClientRegisterError::SerializeParams` holding a JSON error

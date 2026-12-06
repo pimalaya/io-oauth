@@ -38,8 +38,9 @@
 //! Around it, [`rfc7636`] provides PKCE ([`rfc7636::pkce`]), consumed
 //! by the authorization code grant; [`rfc8628`] the device
 //! authorization grant, with the device and user code request in
-//! [`rfc8628::auth`] and the token endpoint polling in
-//! [`rfc8628::token`]; and [`rfc7591`] dynamic client registration
+//! [`rfc8628::auth`], one poll of the token endpoint in
+//! [`rfc8628::token`] and the polling to its end in
+//! [`rfc8628::token_await`]; and [`rfc7591`] dynamic client registration
 //! ([`rfc7591::register`]), plus the preference order between the
 //! ways a client obtains its registration ([`rfc7591::source`]).
 //!
@@ -62,8 +63,9 @@
 //! exchanges on any host implementing their `run`, and, under the `std`
 //! feature, the std-blocking `Oauth20ClientStd`: io-http's
 //! `HttpClientStd` over pimalaya-stream's network host, one connection
-//! per origin, plus the clock, the sleep between device polls and the
-//! local listener waiting for the authorization redirect. It spans the
+//! per origin, plus pimalaya-stream's time host answering the wait for a
+//! device access token, the clock dating a JWT assertion and the local
+//! listener waiting for the authorization redirect. It spans the
 //! RFC modules (token operations, device grant, dynamic client
 //! registration), which is why it lives at the crate root rather than
 //! under one of them; a future OAuth version would add its own client
@@ -171,7 +173,9 @@
 //! own. A 301, 302, 303, 307 or 308 whose `Location` resolves against the
 //! request surfaces as a `Redirect` error, never followed; any other 3xx
 //! is read as an error status. The clock and randomness are parameters
-//! drawn by the caller. RFC wire tokens are never renamed: the
+//! drawn by the caller, but for the wait of [`rfc8628::token_await`],
+//! which asks its host the time and sleeps through it. RFC wire tokens
+//! are never renamed: the
 //! `authorization_pending` and `authorization_declined` error codes keep
 //! their spelling even though identifiers otherwise shorten authorization
 //! to auth.

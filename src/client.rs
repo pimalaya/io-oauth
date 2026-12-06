@@ -14,9 +14,11 @@
 //! crate root; a future OAuth version would add its own client alongside,
 //! unified behind a version-agnostic wrapper only once one exists.
 //!
-//! The clock, the sleep between device polls and the local listener
-//! waiting for the authorization redirect live in the std client only: the
-//! coroutines read no clock, sleep never and listen on nothing.
+//! The local listener waiting for the authorization redirect and the
+//! system clock dating a JWT assertion live in the std client only. The
+//! wait for a device access token asks its host the time, as any coroutine
+//! would: the std client answers it with pimalaya-stream's [`TimeHost`],
+//! its `time` field.
 //!
 //! The crate picks no TLS provider: the application enables one on
 //! pimalaya-stream (`rustls-ring`, `rustls-aws` or `native-tls`), and
@@ -29,7 +31,7 @@
 
 use core::{error::Error, fmt, future::Future};
 #[cfg(feature = "std")]
-use core::{str, time::Duration};
+use core::{pin::pin, str, time::Duration};
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 #[cfg(feature = "std")]
@@ -41,14 +43,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     io::{self, Read, Write},
     net::{Shutdown, TcpListener},
-    thread,
     time::Instant,
 };
 
-use io_free::io::Io;
+#[cfg(feature = "std")]
+use io_free::{
+    buffer::ReadBuffer,
+    pump::{Pump, PumpState},
+};
+use io_free::{io::Io, time::TimeInterrupted};
 #[cfg(feature = "std")]
 use io_http::{
     client::{HttpClient, HttpClientError, HttpClientStd},
+    coroutine::http_send,
     rfc3986::redact::HttpUrlLog,
     rfc7617::basic::HttpAuthBasic,
 };
@@ -57,7 +64,7 @@ use io_http::{
     rfc9110::request::HttpRequest,
 };
 #[cfg(feature = "std")]
-use pimalaya_stream::net::NetHost;
+use pimalaya_stream::{net::NetHost, time::TimeHost};
 #[cfg(feature = "std")]
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
@@ -78,7 +85,7 @@ use crate::{
     rfc7009::revoke::*,
     rfc7523::{auth_grant::*, client_auth::*},
     rfc7591::register::*,
-    rfc8628::{auth::*, token::*},
+    rfc8628::{auth::*, token::*, token_await::*},
 };
 
 /// The vocabulary token every client exchange runs with.
@@ -91,7 +98,8 @@ const REDIRECT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Errors returned by the client surfaces.
 ///
-/// Every variant but [`Self::DeviceCodeExpired`], [`Self::UrlMissingHost`]
+/// Every variant but [`Self::DeviceCodeExpired`],
+/// [`Self::DeviceAccessTokenAwaitInterrupted`], [`Self::UrlMissingHost`]
 /// and [`Self::UrlMissingPort`] is transparent: it shows its inner error's
 /// message and hands on its inner error's source.
 #[derive(Debug)]
@@ -112,6 +120,8 @@ pub enum Oauth20ClientError {
     DeviceAccessTokenRequest(Oauth20DeviceAccessTokenRequestError),
     /// The device code expired before the user completed the flow.
     DeviceCodeExpired,
+    /// The host interrupted the wait for a device access token.
+    DeviceAccessTokenAwaitInterrupted(TimeInterrupted),
     /// The JWT bearer grant exchange failed.
     JwtBearerGrantRequest(Oauth20JwtBearerGrantRequestError),
     /// The JWT-authenticated client credentials exchange failed.
@@ -152,6 +162,9 @@ impl fmt::Display for Oauth20ClientError {
             Self::DeviceCodeExpired => {
                 f.write_str("OAuth 2.0 device code expired before the user completed authorization")
             }
+            Self::DeviceAccessTokenAwaitInterrupted(_) => {
+                f.write_str("OAuth 2.0 device access token wait interrupted")
+            }
             Self::JwtBearerGrantRequest(err) => fmt::Display::fmt(err, f),
             Self::JwtBearerClientCredentialsRequest(err) => fmt::Display::fmt(err, f),
             #[cfg(feature = "jwt-bearer")]
@@ -176,6 +189,7 @@ impl Error for Oauth20ClientError {
             Self::ClientCredentialsRequest(err) => err.source(),
             Self::DeviceAuthRequest(err) => err.source(),
             Self::DeviceAccessTokenRequest(err) => err.source(),
+            Self::DeviceAccessTokenAwaitInterrupted(err) => Some(err),
             Self::JwtBearerGrantRequest(err) => err.source(),
             Self::JwtBearerClientCredentialsRequest(err) => err.source(),
             #[cfg(feature = "jwt-bearer")]
@@ -226,6 +240,18 @@ impl From<Oauth20DeviceAccessTokenRequestError> for Oauth20ClientError {
     }
 }
 
+impl From<Oauth20DeviceAccessTokenAwaitError> for Oauth20ClientError {
+    fn from(err: Oauth20DeviceAccessTokenAwaitError) -> Self {
+        match err {
+            Oauth20DeviceAccessTokenAwaitError::Request(err) => Self::DeviceAccessTokenRequest(err),
+            Oauth20DeviceAccessTokenAwaitError::DeviceCodeExpired => Self::DeviceCodeExpired,
+            Oauth20DeviceAccessTokenAwaitError::Interrupted(err) => {
+                Self::DeviceAccessTokenAwaitInterrupted(err)
+            }
+        }
+    }
+}
+
 impl From<Oauth20JwtBearerGrantRequestError> for Oauth20ClientError {
     fn from(err: Oauth20JwtBearerGrantRequestError) -> Self {
         Self::JwtBearerGrantRequest(err)
@@ -272,7 +298,7 @@ impl Oauth20ClientError {
     ///
     /// `None` for a failure of OAuth's own: an error status, an OAuth
     /// error body, a redirect, a response that does not parse, an expired
-    /// device code.
+    /// device code, an interrupted wait.
     ///
     /// The send variant of each exchange error is transparent, so its
     /// [`HttpSendError`] is handed to the walk rather than found in the
@@ -582,7 +608,9 @@ oauth20_client_commands! {
     /// A pending authorization surfaces as an error params response
     /// carrying the `authorization_pending` (or `slow_down`) code;
     /// [`Oauth20AccessTokenErrorParams::device_poll_interval`] tells how
-    /// long to wait before the next poll.
+    /// long to wait before the next poll. A host answering the time
+    /// requests too runs [`oauth20_device_access_token_await`], which
+    /// polls to the end.
     fn device_access_token_request(
         params: Oauth20DeviceAccessTokenRequestParams<'_>,
     ) -> Oauth20AccessTokenResponse {
@@ -624,6 +652,29 @@ oauth20_client_commands! {
     }
 }
 
+#[cfg(feature = "std")]
+mod host {
+    //! The vocabulary of the std client's wait for a device access token:
+    //! the exchange every coroutine asks, and the time requests.
+
+    use io_free::{
+        time::{TimeNow, TimeSleep},
+        vocab,
+    };
+    use io_http::coroutine::HttpSend;
+
+    vocab! {
+        Oauth20StdAwait, Oauth20StdAwaitYield, Oauth20StdAwaitOutput {
+            Send(HttpSend),
+            Now(TimeNow),
+            Sleep(TimeSleep),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+use host::{Oauth20StdAwait, Oauth20StdAwaitOutput, Oauth20StdAwaitYield};
+
 /// Std-blocking OAuth 2.0 client of one authorization server: io-http's
 /// [`HttpClientStd`], keeping one connection per origin over
 /// pimalaya-stream's [`NetHost`], and the client's own identity.
@@ -648,6 +699,12 @@ pub struct Oauth20ClientStd {
     ///
     /// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-2.3.1>
     pub client_secret: Option<SecretString>,
+    /// The clock and the sleeps of [`Self::device_access_token_await`].
+    ///
+    /// Sleeps run to their end by default: set a
+    /// [`TimeHost::interruptible`] one to end the wait from another
+    /// thread.
+    pub time: TimeHost,
 }
 
 #[cfg(feature = "std")]
@@ -701,6 +758,7 @@ impl Oauth20ClientStd {
             token_endpoint,
             client_id: client_id.into(),
             client_secret: None,
+            time: TimeHost::new(),
         }
     }
 
@@ -747,45 +805,52 @@ impl Oauth20ClientStd {
     /// Polls the token endpoint until the end user completes or denies the
     /// device authorization, then returns the token response.
     ///
-    /// Blocks: it sleeps the polling interval between attempts (increased
-    /// by 5 s on `slow_down`, see
-    /// [`Oauth20AccessTokenErrorParams::device_poll_interval`]), opens a
-    /// fresh connection for each attempt since servers rarely keep the
-    /// socket alive (`HttpClientStd::close_connections`), and gives up
-    /// with [`Oauth20ClientError::DeviceCodeExpired`] past the code
-    /// lifetime. Both come bounded from
-    /// [`Oauth20DeviceAuthSuccessParams::lifetime`] and
-    /// [`Oauth20DeviceAuthSuccessParams::poll_interval`], and no sleep
-    /// outlasts the lifetime.
+    /// Runs [`oauth20_device_access_token_await`], its clock and its sleeps
+    /// answered by [`Self::time`]: it blocks through the polling interval
+    /// before each attempt (raised by 5 s on `slow_down`, doubled up to one
+    /// minute on a network failure), and gives up with
+    /// [`Oauth20ClientError::DeviceCodeExpired`] past the code lifetime,
+    /// which no sleep outlasts. An interrupted sleep ends it with
+    /// [`Oauth20ClientError::DeviceAccessTokenAwaitInterrupted`].
+    ///
+    /// Each attempt goes on a fresh connection, servers rarely keeping the
+    /// socket alive that long (`HttpClientStd::close_connections`).
     pub fn device_access_token_await(
         &mut self,
         device: &Oauth20DeviceAuthSuccessParams,
     ) -> Result<Oauth20AccessTokenResponse, Oauth20ClientError> {
-        let lifetime = device.lifetime();
-        let mut interval = device.poll_interval();
-        let start = Instant::now();
+        let send = self.post(&self.token_endpoint);
+
+        let params = Oauth20DeviceAccessTokenAwaitParams {
+            client_id: self.client_id.clone().into(),
+            device,
+        };
+
+        let io = Io::<Oauth20StdAwait>::new();
+        let coroutine = pin!(oauth20_device_access_token_await(io, send, params));
+        let mut pump = Pump::<Oauth20StdAwait, _, _>::new(coroutine, ReadBuffer::new(1, 1));
 
         loop {
-            let left = lifetime.saturating_sub(start.elapsed());
-            thread::sleep(interval.min(left));
-
-            if start.elapsed() >= lifetime {
-                return Err(Oauth20ClientError::DeviceCodeExpired);
-            }
-
-            self.http.close_connections();
-
-            let params = Oauth20DeviceAccessTokenRequestParams {
-                client_id: self.client_id.clone().into(),
-                device_code: device.device_code.clone(),
+            let (request, answer) = match pump.resume() {
+                PumpState::Yielded { request, answer } => (request, answer),
+                PumpState::Complete(output) => return Ok(output?),
             };
 
-            match self.device_access_token_request(params)? {
-                Ok(success) => return Ok(Ok(success)),
-                Err(err) => match err.device_poll_interval(interval) {
-                    Some(next) => interval = next,
-                    None => return Ok(Err(err)),
-                },
+            match request {
+                Oauth20StdAwaitYield::Send(params) => {
+                    self.http.close_connections();
+
+                    let exchange = async { Ok::<_, HttpClientError>(http_send(IO, params).await) };
+
+                    let sent = match self.http.run(exchange) {
+                        Ok(sent) => sent,
+                        Err(err) => return Err(Oauth20ClientError::Transport(Box::new(err))),
+                    };
+
+                    answer.reply(Oauth20StdAwaitOutput::Send(sent));
+                }
+                Oauth20StdAwaitYield::Now(()) => self.time.answer_now(answer),
+                Oauth20StdAwaitYield::Sleep(duration) => self.time.answer_sleep(duration, answer),
             }
         }
     }
@@ -802,6 +867,7 @@ impl fmt::Debug for Oauth20ClientStd {
             .field("token_endpoint", &HttpUrlLog(self.token_endpoint.as_str()))
             .field("client_id", &self.client_id)
             .field("client_secret", &self.client_secret)
+            .field("time", &self.time)
             .finish()
     }
 }
@@ -951,7 +1017,7 @@ mod tests {
     use std::{
         io::{Read, Write},
         net::{TcpListener, TcpStream},
-        sync::mpsc,
+        sync::{Arc, atomic::AtomicBool, mpsc},
         thread,
         time::Duration,
     };
@@ -1272,6 +1338,35 @@ mod tests {
         assert!(
             server.join().unwrap(),
             "the second poll reused the first connection"
+        );
+    }
+
+    /// A flag raised on the client's time host ends the wait at its first
+    /// sleep, before any poll.
+    #[test]
+    fn an_interrupted_device_wait_ends_before_its_first_poll() {
+        let token_endpoint: Url = "http://127.0.0.1:1/token".parse().unwrap();
+        let mut client = client(token_endpoint);
+        let flag = Arc::new(AtomicBool::new(true));
+        client.time = TimeHost::interruptible(flag, Duration::from_millis(10));
+
+        let device = Oauth20DeviceAuthSuccessParams {
+            device_code: SecretString::from("device"),
+            user_code: String::new(),
+            verification_uri: String::new(),
+            verification_uri_complete: None,
+            expires_in: 1800,
+            interval: 5,
+        };
+
+        let response = client.device_access_token_await(&device);
+
+        assert!(
+            matches!(
+                response,
+                Err(Oauth20ClientError::DeviceAccessTokenAwaitInterrupted(_))
+            ),
+            "{response:?}"
         );
     }
 
@@ -1717,6 +1812,12 @@ mod tests {
             Box::new(Oauth20AccessTokenRequestError::SendHttpRequest(lost())),
             Box::new(Oauth20ClientError::from(
                 Oauth20AccessTokenRequestError::SendHttpRequest(lost()),
+            )),
+            Box::new(Oauth20DeviceAccessTokenAwaitError::Interrupted(
+                TimeInterrupted,
+            )),
+            Box::new(Oauth20ClientError::from(
+                Oauth20DeviceAccessTokenAwaitError::Interrupted(TimeInterrupted),
             )),
         ];
 
