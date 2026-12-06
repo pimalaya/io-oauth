@@ -6,61 +6,47 @@
 //!
 //! # Example
 //!
-//! ```rust,no_run
-//! use std::{
-//!     io::{Read, Write},
-//!     net::TcpStream,
-//! };
+//! The coroutine asks one [`HttpSend`] of its host, which the crate root
+//! shows answering it.
 //!
-//! use io_http::rfc9110::request::HttpRequest;
+//! ```rust
+//! use io_free::io::Io;
+//! use io_http::{
+//!     coroutine::{Http, HttpSendParams},
+//!     rfc9110::request::HttpRequest,
+//! };
 //! use io_oauth::rfc7009::revoke::*;
 //! use url::Url;
 //!
-//! let revocation_url = Url::parse("https://example.com/revoke").unwrap();
 //! let request = HttpRequest {
 //!     method: "POST".into(),
-//!     url: revocation_url.clone(),
+//!     url: Url::parse("https://example.com/revoke").unwrap(),
 //!     headers: Vec::new(),
 //!     body: Vec::new(),
-//! }
-//! .header("Host", revocation_url.host_str().unwrap());
+//! };
 //!
-//! let mut params = Oauth20TokenRevokeParams::new("client-id", "the-refresh-token");
+//! let mut params = Oauth20TokenRevokeParams::new("id", "token");
 //! params.token_type_hint = Some(Oauth20TokenTypeHint::RefreshToken);
 //!
-//! let mut stream = TcpStream::connect("example.com:443").unwrap();
-//! let mut coroutine = Oauth20TokenRevoke::new(request, params);
-//! let mut arg: Option<&[u8]> = None;
-//! let mut buf = [0u8; 4096];
-//!
-//! let response = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         Oauth20TokenRevokeResult::Ok(res) => break res,
-//!         Oauth20TokenRevokeResult::WantsRead => {
-//!             let n = stream.read(&mut buf).unwrap();
-//!             arg = Some(&buf[..n]);
-//!         }
-//!         Oauth20TokenRevokeResult::WantsWrite(bytes) => {
-//!             stream.write_all(&bytes).unwrap();
-//!         }
-//!         Oauth20TokenRevokeResult::Err(err) => panic!("{err}"),
-//!     }
-//! };
-//! # let _ = response;
+//! let send = HttpSendParams::new(request);
+//! let io = Io::<Http>::new();
+//! let coroutine = oauth20_token_revoke(io, send, params);
+//! # drop(coroutine);
 //! ```
+//!
+//! [`HttpSend`]: io_http::coroutine::HttpSend
+
+use core::{fmt, future::Future};
 
 use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
 
+use io_free::{io::Io, vocab::Yields};
 use io_http::{
-    coroutine::*,
-    rfc9110::{
-        request::HttpRequest,
-        send::{HttpSendOutput, HttpSendYield},
-    },
-    rfc9112::send::{Http11Send, Http11SendError},
+    coroutine::{HttpSend, HttpSendError, HttpSendParams},
+    rfc3986::redact::HttpUrlLog,
 };
 use log::{debug, trace};
 use secrecy::{ExposeSecret, SecretString};
@@ -68,15 +54,19 @@ use serde::Deserialize;
 use thiserror::Error;
 use url::{Url, form_urlencoded::Serializer};
 
+use crate::send::{
+    OAUTH20_FORM, Oauth20SendError, oauth20_redirect_debug, oauth20_send, oauth20_send_body,
+};
+
 /// The revocation response: done, or the params of a rejected request.
 pub type Oauth20TokenRevokeResponse = Result<(), Oauth20TokenRevokeErrorParams>;
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum Oauth20TokenRevokeError {
     /// The HTTP request could not be sent.
     #[error(transparent)]
-    SendHttpRevoke(#[from] Http11SendError),
+    SendHttpRevoke(#[from] HttpSendError),
     /// The server answered an error status without an OAuth error body.
     ///
     /// A 503 asks the client to retry later.
@@ -85,7 +75,7 @@ pub enum Oauth20TokenRevokeError {
     #[error("Unexpected token revocation status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {url}")]
+    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
@@ -94,77 +84,50 @@ pub enum Oauth20TokenRevokeError {
     },
 }
 
-/// Result returned by the coroutine's resume function.
-#[derive(Debug)]
-pub enum Oauth20TokenRevokeResult {
-    /// The coroutine has successfully terminated its execution.
-    Ok(Oauth20TokenRevokeResponse),
-    /// The coroutine wants the socket to be read into.
-    WantsRead,
-    /// The coroutine wants the given bytes to be written to the socket.
-    WantsWrite(Vec<u8>),
-    /// The coroutine encountered an error.
-    Err(Oauth20TokenRevokeError),
-}
-
-/// The I/O-free coroutine to revoke a token.
-///
-/// Refs: <https://datatracker.ietf.org/doc/html/rfc7009#section-2>
-pub struct Oauth20TokenRevoke {
-    send: Http11Send,
-}
-
-impl Oauth20TokenRevoke {
-    /// Creates a new I/O-free coroutine to revoke a token.
-    pub fn new(request: HttpRequest, body: Oauth20TokenRevokeParams) -> Self {
-        debug!("prepare token revocation request");
-        trace!("url: {}", request.url);
-
-        let request = request
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body.to_body());
-
-        Self {
-            send: Http11Send::new(request),
+impl fmt::Debug for Oauth20TokenRevokeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendHttpRevoke(inner) => f.debug_tuple("SendHttpRevoke").field(inner).finish(),
+            Self::Status(inner) => f.debug_tuple("Status").field(inner).finish(),
+            Self::Redirect { url, code } => oauth20_redirect_debug(f, url, *code),
         }
     }
+}
 
-    /// Makes the coroutine progress.
-    pub fn resume(&mut self, arg: Option<&[u8]>) -> Oauth20TokenRevokeResult {
-        match self.send.resume(arg) {
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. }))
-                if response.status.is_success() =>
-            {
-                debug!("received token revocation response");
-                trace!("status: {}", *response.status);
-                Oauth20TokenRevokeResult::Ok(Ok(()))
-            }
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. })) => {
-                debug!("received token revocation error response");
-                trace!("status: {}", *response.status);
+impl Oauth20SendError for Oauth20TokenRevokeError {
+    fn status(code: u16) -> Self {
+        Self::Status(code)
+    }
 
-                match Oauth20TokenRevokeErrorParams::try_from(response.body.as_slice()) {
-                    Ok(res) => Oauth20TokenRevokeResult::Ok(Err(res)),
-                    Err(_) => {
-                        let err = Oauth20TokenRevokeError::Status(*response.status);
-                        Oauth20TokenRevokeResult::Err(err)
-                    }
-                }
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRead) => {
-                Oauth20TokenRevokeResult::WantsRead
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsWrite(bytes)) => {
-                Oauth20TokenRevokeResult::WantsWrite(bytes)
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRedirect { url, response, .. }) => {
-                Oauth20TokenRevokeResult::Err(Oauth20TokenRevokeError::Redirect {
-                    url,
-                    code: *response.status,
-                })
-            }
-            HttpCoroutineState::Complete(Err(err)) => Oauth20TokenRevokeResult::Err(err.into()),
-        }
+    fn redirect(url: Url, code: u16) -> Self {
+        Self::Redirect { url, code }
+    }
+}
+
+/// Revokes a token.
+///
+/// `send` carries the request to the revocation endpoint: the form body
+/// and its content type are set here. A success status means the token is
+/// revoked, whether or not it was valid.
+///
+/// Refs: <https://datatracker.ietf.org/doc/html/rfc7009#section-2>
+pub fn oauth20_token_revoke<V: Yields<HttpSend>>(
+    io: Io<V>,
+    send: HttpSendParams,
+    params: Oauth20TokenRevokeParams,
+) -> impl Future<Output = Result<Oauth20TokenRevokeResponse, Oauth20TokenRevokeError>> + use<V> {
+    debug!("prepare token revocation request");
+    trace!("url: {}", HttpUrlLog(send.request.url.as_str()));
+
+    let send = oauth20_send_body(send, OAUTH20_FORM, params.to_body());
+
+    async move {
+        let sent = oauth20_send::<_, Oauth20TokenRevokeErrorParams, Oauth20TokenRevokeError>(
+            io,
+            send,
+            "token revocation",
+        );
+        Ok(sent.await?.map(|_| ()))
     }
 }
 
@@ -218,7 +181,8 @@ impl Oauth20TokenRevokeParams {
     }
 
     /// Builds the form-urlencoded request body.
-    // SAFETY: exposes the token and the client secret
+    ///
+    /// Exposes the token and the client secret.
     pub fn to_body(&self) -> Vec<u8> {
         self.to_serializer().finish().into_bytes()
     }
@@ -287,33 +251,24 @@ pub enum Oauth20TokenRevokeErrorCode {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::String, vec::Vec};
+    use alloc::{string::String, vec};
 
-    use io_http::rfc9110::request::HttpRequest;
-    use url::Url;
+    use crate::{
+        rfc7009::revoke::*,
+        script::{
+            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
+            secret_redirect,
+        },
+    };
 
-    use crate::rfc7009::revoke::*;
-
-    fn revoke(response: &[u8]) -> Oauth20TokenRevokeResult {
-        let url = Url::parse("https://example.test/revoke").unwrap();
-        let request = HttpRequest {
-            method: "POST".into(),
-            url,
-            headers: Vec::new(),
-            body: Vec::new(),
-        };
-
+    fn revoke(
+        status: u16,
+        body: &str,
+    ) -> Result<Oauth20TokenRevokeResponse, Oauth20TokenRevokeError> {
+        let send = post("https://example.test/revoke");
         let params = Oauth20TokenRevokeParams::new("client", "token");
-        let mut coroutine = Oauth20TokenRevoke::new(request, params);
-        let mut arg = None;
-
-        loop {
-            match coroutine.resume(arg.take()) {
-                Oauth20TokenRevokeResult::WantsWrite(_) => {}
-                Oauth20TokenRevokeResult::WantsRead => arg = Some(response),
-                result => return result,
-            }
-        }
+        let coroutine = oauth20_token_revoke(IO, send, params);
+        script(coroutine, vec![Ok(response(status, &[], body))]).0
     }
 
     #[test]
@@ -329,17 +284,12 @@ mod tests {
 
     #[test]
     fn ok_status_revokes() {
-        let result = revoke(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        assert!(matches!(result, Oauth20TokenRevokeResult::Ok(Ok(()))));
+        assert!(matches!(revoke(200, ""), Ok(Ok(()))));
     }
 
     #[test]
     fn error_body_returns_its_code() {
-        let body = br#"{"error":"unsupported_token_type"}"#;
-        let mut response = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 34\r\n\r\n".to_vec();
-        response.extend_from_slice(body);
-
-        let Oauth20TokenRevokeResult::Ok(Err(err)) = revoke(&response) else {
+        let Ok(Err(err)) = revoke(400, r#"{"error":"unsupported_token_type"}"#) else {
             panic!("expected an error response");
         };
 
@@ -348,11 +298,25 @@ mod tests {
 
     #[test]
     fn unavailable_without_body_returns_its_status() {
-        let result = revoke(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
-
         assert!(matches!(
-            result,
-            Oauth20TokenRevokeResult::Err(Oauth20TokenRevokeError::Status(503))
+            revoke(503, ""),
+            Err(Oauth20TokenRevokeError::Status(503))
         ));
+    }
+
+    #[test]
+    fn a_redirect_shows_no_secret() {
+        let (result, logs) = logged(|| {
+            let send = post(SECRET_URL);
+            let params = Oauth20TokenRevokeParams::new("client", "token");
+            let coroutine = oauth20_token_revoke(IO, send, params);
+            script(coroutine, secret_redirect()).0
+        });
+
+        let Err(err @ Oauth20TokenRevokeError::Redirect { .. }) = result else {
+            panic!("expected a redirect, got {result:?}");
+        };
+
+        assert_redirect_redacted(&err, &logs);
     }
 }

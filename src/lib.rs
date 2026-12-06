@@ -4,16 +4,17 @@
 
 //! # io-oauth
 //!
-//! I/O-free OAuth coroutines built on [io-http]. Every network
-//! exchange is a resumable state machine that emits read and write
-//! requests instead of performing I/O itself: the caller owns the
-//! socket and pumps the coroutine with the bytes it read, whatever
-//! the runtime (blocking, async, in-memory tests). The `client`
-//! feature gates the coroutines, and the `std` feature ships a
-//! ready-made std-blocking pump for callers who just want a working
-//! client.
+//! I/O-free OAuth coroutines built on [io-free] and [io-http]. Every
+//! network exchange is a plain `async fn` asking one HTTP exchange of its
+//! host, io-http's [`HttpSend`], instead of performing I/O itself: the
+//! host owns the connections and answers the request, whatever the
+//! runtime (blocking, async, in-memory tests). The `client` feature gates
+//! the coroutines, and the `std` feature ships a ready-made std-blocking
+//! client for callers who just want a working one.
 //!
+//! [io-free]: https://docs.rs/io-free
 //! [io-http]: https://docs.rs/io-http
+//! [`HttpSend`]: https://docs.rs/io-http/latest/io_http/coroutine/enum.HttpSend.html
 //!
 //! ## Layout: one folder per RFC
 //!
@@ -56,15 +57,82 @@
 //! key in [`rfc7523::assertion`] sits behind the `jwt-bearer` feature
 //! since it pulls the rsa and sha1 crates.
 //!
-//! The optional [`client`] module (`std` feature) is the
-//! std-blocking [`client::Oauth20ClientStd`] pump: a light client
-//! wrapping any stream you opened yourself, or a full client opening
-//! the TCP/TLS connection itself when one of the TLS features is
-//! enabled. It spans the RFC modules (token operations, device grant,
-//! dynamic client registration), which is why it lives at the crate
-//! root rather than under one of them; a future OAuth version would
-//! add its own client alongside, unified behind a version-agnostic
-//! wrapper only once one exists.
+//! The optional `client` module (`std` feature) holds the
+//! `Oauth20Client` and `Oauth20ClientAsync` traits, which run the
+//! exchanges on any host implementing their `run`, and the std-blocking
+//! `Oauth20ClientStd`: io-http's layer over pimalaya-stream's network
+//! host, one connection per origin, plus the clock, the sleep between
+//! device polls and the local listener waiting for the authorization
+//! redirect. It spans the RFC modules (token operations, device grant,
+//! dynamic client registration), which is why it lives at the crate root
+//! rather than under one of them; a future OAuth version would add its
+//! own client alongside, unified behind a version-agnostic wrapper only
+//! once one exists.
+//!
+//! ## Running a coroutine
+//!
+//! A host answers [`HttpSend`] with io-http's layer over its network
+//! requests, with an HTTP stack of its own, or, here, with a canned
+//! response:
+//!
+//! ```rust
+//! # #[cfg(feature = "client")]
+//! # {
+//! use std::pin::pin;
+//!
+//! use io_free::{
+//!     buffer::ReadBuffer,
+//!     io::Io,
+//!     pump::{Pump, PumpState},
+//! };
+//! use io_http::{
+//!     coroutine::{Http, HttpOutput, HttpSendParams, HttpYield},
+//!     rfc9110::{
+//!         request::HttpRequest, response::HttpResponse,
+//!         status::HttpStatusCode,
+//!     },
+//! };
+//! use io_oauth::rfc6749::refresh_access_token::*;
+//! use url::Url;
+//!
+//! let request = HttpRequest {
+//!     method: "POST".into(),
+//!     url: Url::parse("https://example.com/token").unwrap(),
+//!     headers: Vec::new(),
+//!     body: Vec::new(),
+//! };
+//!
+//! let send = HttpSendParams::new(request);
+//! let params = Oauth20AccessTokenRefreshParams::new("id", "token");
+//! let io = Io::<Http>::new();
+//! let coroutine = pin!(oauth20_access_token_refresh(io, send, params));
+//! let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+//!
+//! let response = loop {
+//!     match pump.resume() {
+//!         PumpState::Yielded {
+//!             request: HttpYield::Send(params),
+//!             answer,
+//!         } => {
+//!             assert_eq!(params.request.url.path(), "/token");
+//!
+//!             let response = HttpResponse {
+//!                 status: HttpStatusCode(200),
+//!                 version: "HTTP/1.1".into(),
+//!                 headers: Vec::new(),
+//!                 body: br#"{"access_token":"fresh"}"#.to_vec(),
+//!             };
+//!
+//!             answer.reply(HttpOutput::Send(Ok(response)))
+//!         }
+//!         PumpState::Yielded { .. } => unreachable!("no stream asked"),
+//!         PumpState::Complete(output) => break output.unwrap(),
+//!     }
+//! };
+//!
+//! assert_eq!(response.unwrap().token_type, "Bearer");
+//! # }
+//! ```
 //!
 //! ## Intentional omissions
 //!
@@ -94,16 +162,21 @@
 //! `std` feature. Every public type carries the version-scoped
 //! `Oauth20` prefix (mirroring io-http's `Http11`), reading from the
 //! largest scope down to the narrowest: [`rfc8628::auth`] exposes
-//! `Oauth20DeviceAuthRequest`, never a bare `DeviceAuthRequest`. Each
-//! coroutine exposes `new` plus `resume(Option<&[u8]>)` returning a
-//! `Result`-suffixed enum that yields `WantsRead` and `WantsWrite`,
-//! and surfaces an unexpected 3xx as a `Redirect` error. RFC wire
-//! tokens are never renamed: the `authorization_pending` and
-//! `authorization_declined` error codes keep their spelling even
-//! though identifiers otherwise shorten authorization to auth.
+//! `Oauth20DeviceAuthRequestParams`, never a bare `DeviceAuthRequestParams`.
+//! Each coroutine is a function named after its exchange
+//! (`oauth20_access_token_request`), taking the vocabulary token, the
+//! [`HttpSend`] params of the request it posts and its OAuth params, and
+//! completing with the response or an `Error`-suffixed error enum of its
+//! own. A 301, 302, 303, 307 or 308 whose `Location` resolves against the
+//! request surfaces as a `Redirect` error, never followed; any other 3xx
+//! is read as an error status. The clock and randomness are parameters
+//! drawn by the caller. RFC wire tokens are never renamed: the
+//! `authorization_pending` and `authorization_declined` error codes keep
+//! their spelling even though identifiers otherwise shorten authorization
+//! to auth.
 
 extern crate alloc;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
 #[cfg(feature = "std")]
@@ -121,3 +194,7 @@ pub mod rfc7636;
 #[cfg(feature = "client")]
 #[cfg_attr(docsrs, doc(cfg(feature = "client")))]
 pub mod rfc8628;
+#[cfg(all(test, feature = "client"))]
+mod script;
+#[cfg(feature = "client")]
+mod send;

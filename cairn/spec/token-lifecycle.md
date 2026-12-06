@@ -30,4 +30,9 @@ An error code SHALL keep its wire spelling even where the crate otherwise shorte
 Refreshing SHALL send the refresh token with the client id, the optional client secret and an optional scope narrowing the original one. A convenience constructor SHALL build the params from a client id and refresh token alone.
 
 ### Requirement: Secret handling
-Secret-bearing values (client secret, issued tokens, device code, signed assertion, CSRF state) SHALL be carried in secrecy wrappers, so a debug rendering never prints them and exposure is an explicit call. Request params carrying a secret SHALL NOT implement `Display`: their form body SHALL come from an explicit body builder. A coroutine's debug rendering SHALL NOT print the request it holds.
+Secret-bearing values (client secret, issued tokens, device code, signed assertion, CSRF state) SHALL be carried in secrecy wrappers, so a debug rendering never prints them and exposure is an explicit call. Request params carrying a secret SHALL NOT implement `Display`: their form body SHALL come from an explicit body builder. The `HttpSendParams` a coroutine asks SHALL render its body as its length only.
+
+#### Scenario: A code in the body
+- GIVEN an access token request carrying the code `s3cr3t-code`
+- WHEN the host prints the exchange it was asked
+- THEN the code does not appear

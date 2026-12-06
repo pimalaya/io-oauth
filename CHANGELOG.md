@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING**: Ported the coroutines onto [io-free](https://github.com/pimalaya/io-free) and io-http's exchange request. Every coroutine is now a function taking the vocabulary token (`Io<V>`, `V: Yields<HttpSend>`), the `HttpSendParams` of the request it posts and its params, returning a future that asks one `HttpSend` and completes with the response or its error, in place of a struct with `new` and `resume(Option<&[u8]>)` yielding `WantsRead` and `WantsWrite`: `Oauth20AccessTokenRequest::new(request, params)` is now `oauth20_access_token_request(io, HttpSendParams::new(request), params)`, and likewise `oauth20_access_token_refresh`, `oauth20_client_credentials_request`, `oauth20_jwt_bearer_grant_request`, `oauth20_jwt_bearer_client_credentials_request`, `oauth20_device_auth_request`, `oauth20_device_access_token_request`, `oauth20_client_register` and `oauth20_token_revoke`. The `Result`-suffixed enums are gone.
+- **BREAKING**: The send variant of every coroutine error (`SendHttpRequest`, `SendHttpRefresh`, `SendHttpRevoke`, `SendHttpRegister`) wraps io-http's `HttpSendError` instead of `Http11SendError`: a connection that could not open is `HttpSendError::Connect`, a failure once the exchange started `Net`, an invalid request head `Send(Http11SendError::InvalidRequest)`, refused by the host (io-http's layer) before any connection.
+- **BREAKING**: A redirect error comes from a 301, 302, 303, 307 or 308 whose `Location` resolves against the request URL, the target resolved; a 300, 304 or 305 is read as any error status.
+- **BREAKING**: The client registration params serialize inside the coroutine: a failure is `Oauth20ClientRegisterError::SerializeParams`, and `Oauth20ClientStdError::SerializeClientRegisterParams` is gone.
+- **BREAKING**: Renamed `client::Oauth20ClientStdError` to `client::Oauth20ClientError`, shared by the client traits and the std client. `Tls` and `UrlUnsupportedScheme` are gone (an unsupported scheme fails the exchange with `HttpSendError::UrlUnsupportedScheme`), `Io` only reports the redirect listener, and `HttpSend` and `Transport` are added.
+- **BREAKING**: `client::Oauth20ClientStd` runs on pimalaya-stream's `NetHost` through io-http's `HttpLayer`, one connection per origin kept alive while the server allows: `Oauth20ClientStd::new(host, token_endpoint, client_id)` takes the host, and `connect`, `set_stream`, the public `stream` field and the `Oauth20Stream` trait are gone. An exchange to another endpoint (device authorization, registration, revocation) reaches that endpoint's origin. Its exchanges are the default methods of `Oauth20Client`, which callers bring into scope.
+
+  ```rust
+  // before
+  let mut client = Oauth20ClientStd::connect(token_endpoint, &tls, client_id)?;
+  // after
+  use io_oauth::client::Oauth20Client;
+  let host = NetHost::new(tls, Proxy::default());
+  let mut client = Oauth20ClientStd::new(host, token_endpoint, client_id);
+  ```
+
+- **BREAKING**: `Oauth20ClientStd::await_device_access_token` takes the device params only, closing the client's connections before each poll instead of reconnecting with a `Tls`.
+- **BREAKING**: Removed the `rustls-ring`, `rustls-aws`, `native-tls` and `vendored` features and the anyhow dependency: an application picks its TLS provider on pimalaya-stream. `std` now pulls pimalaya-stream with `net`, and the defaults are `["client", "std"]`. Without a provider, an `https` exchange fails at its connection. A consumer naming `rustls-ring` on io-oauth names it on pimalaya-stream instead, with `net`.
+- The `Host` header of the std client's requests comes from io-http, the port omitted when it is the scheme's default, instead of always `host:port`.
+
+### Added
+
+- `client::Oauth20Client` and `client::Oauth20ClientAsync`: implement `run` and `token_endpoint` (and `post`, to authenticate the client) and inherit every exchange, so an application runs the flows on its own host.
+- `client::oauth20_post`, the unauthenticated `POST` an exchange sends by default.
+- `rfc6749::issue_access_token::Oauth20AccessTokenErrorParams::device_poll_interval`, the wait before the next device poll: the interval on `authorization_pending`, 5 seconds more on `slow_down`, none on any other code.
+- `client::Oauth20ClientStd::read_timeout`, 60 s by default (`client::OAUTH20_READ_TIMEOUT`): an exchange against a server silent once connected fails with `TimedOut`. Each exchange sets it as the connect and write timeouts of its `NetHost`, so it bounds the connect too, through a proxy or not, the TLS handshake, and each write to a server that stops reading.
+- `client::Oauth20ClientStd::layer`, the io-http layer answering its exchanges.
+- `client::IO`, the vocabulary token every exchange of `Oauth20Client` and `Oauth20ClientAsync` runs with.
+
+### Fixed
+
+- `register_client` (the default method of `client::Oauth20Client` and `client::Oauth20ClientAsync`, so `client::Oauth20ClientStd` too) posts `client::oauth20_post`, with no client authentication (RFC 7591 section 3), never what `post` gives: the std client sent its HTTP Basic credentials there, and now reaches the registration endpoint's own origin, which may not be the token endpoint's. Token, revocation and device authorization requests keep them.
+- The `Redirect` error of every coroutine (`Oauth20AccessTokenRequestError`, `Oauth20AccessTokenRefreshError`, `Oauth20ClientCredentialsRequestError`, `Oauth20JwtBearerGrantRequestError`, `Oauth20JwtBearerClientCredentialsRequestError`, `Oauth20DeviceAuthRequestError`, `Oauth20DeviceAccessTokenRequestError`, `Oauth20ClientRegisterError`, `Oauth20TokenRevokeError`) no longer prints the userinfo, the query values and the fragment of its target in its message and its `Debug`, and the URL each coroutine logs at trace level is redacted the same way: a server may put a password or a token in a redirect. They show through io-http's `HttpUrlLog`; the `url` field keeps the target whole.
+
 ## [0.8.0] - 2026-11-21
 
 ### Changed

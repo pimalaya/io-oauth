@@ -2,11 +2,10 @@
 
 OAuth client library for Rust
 
-This library is composed of 3 feature-gated layers:
+This library is composed of 2 feature-gated layers:
 
-- Low-level **I/O-free** coroutines: no_std-compatible state machines containing the whole OAuth logic, usable anywhere (`client` feature, enabled by default)
-- Mid-level **light client**: a standard, blocking client wrapping a stream you opened yourself (`std` feature)
-- High-level **full client**: the light client plus TCP connections and TLS negotiations handled for you (`rustls-ring`, `rustls-aws` or `native-tls` feature, each implying `std`)
+- Low-level **I/O-free** coroutines (`client`, enabled by default): no_std-compatible `async fn`s on [io-free](https://github.com/pimalaya/io-free) containing the whole OAuth logic, each asking one HTTP exchange of its host through [io-http](https://github.com/pimalaya/io-http), run by any host, blocking or async
+- High-level **std client** (`std`, enabled by default): a blocking client opening its connections for you, on io-http's layer over pimalaya-stream; the TLS provider (`rustls-ring`, `rustls-aws` or `native-tls`) is the one your application enables on pimalaya-stream
 
 ## Table of contents
 
@@ -22,14 +21,14 @@ This library is composed of 3 feature-gated layers:
 
 ## Features
 
-- **I/O-free coroutines**: no_std state machines, usable from any blocking or async runtime.
+- **I/O-free coroutines**: no_std `async fn`s, usable from any blocking or async runtime.
 - **Authorization code grant with PKCE**: the browser-redirect sign-in flow, safe for public clients.
 - **Device authorization grant**: sign in by typing a short code on another device.
 - **Client credentials grant**: machine-to-machine tokens, with no end user involved.
 - **JWT bearer assertions**: headless sign-in with a signed JWT (requires `jwt-bearer` feature).
 - **Token refresh**: trade a refresh token for a fresh access token.
 - **Dynamic client registration**: register a public client on the fly, no provider console needed.
-- **Full client**: standard blocking client with TLS via Rustls (`rustls-ring` default, `rustls-aws`) or Native TLS (`native-tls`).
+- **Std client**: standard blocking client, plus the `Oauth20Client` and `Oauth20ClientAsync` traits running every exchange on a host of your own.
 
 > [!TIP]
 > I/O OAuth is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate the client layers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-oauth/latest/features).

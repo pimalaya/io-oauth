@@ -6,80 +6,74 @@
 //!
 //! # Example
 //!
-//! One coroutine performs one poll; the caller waits the interval and retries
-//! with a fresh coroutine while the response carries `authorization_pending`.
+//! One coroutine performs one poll. While the response carries
+//! `authorization_pending` or `slow_down`,
+//! [`Oauth20AccessTokenErrorParams::device_poll_interval`] tells how long
+//! to wait before the caller runs a fresh coroutine; the waiting is the
+//! caller's, the std client's for its own users.
 //!
-//! ```rust,no_run
-//! use std::{
-//!     io::{Read, Write},
-//!     net::TcpStream,
+//! ```rust
+//! use io_free::io::Io;
+//! use io_http::{
+//!     coroutine::{Http, HttpSendParams},
+//!     rfc9110::request::HttpRequest,
 //! };
-//!
-//! use io_http::rfc9110::request::HttpRequest;
 //! use io_oauth::rfc8628::token::*;
 //! use url::Url;
 //!
-//! let token_url = Url::parse("https://example.com/token").unwrap();
 //! let request = HttpRequest {
 //!     method: "POST".into(),
-//!     url: token_url.clone(),
+//!     url: Url::parse("https://example.com/token").unwrap(),
 //!     headers: Vec::new(),
 //!     body: Vec::new(),
-//! }
-//! .header("Host", token_url.host_str().unwrap());
+//! };
 //!
 //! let params = Oauth20DeviceAccessTokenRequestParams {
 //!     client_id: "client-id".into(),
 //!     device_code: "the-device-code".into(),
 //! };
 //!
-//! let mut stream = TcpStream::connect("example.com:443").unwrap();
-//! let mut coroutine = Oauth20DeviceAccessTokenRequest::new(request, params);
-//! let mut arg: Option<&[u8]> = None;
-//! let mut buf = [0u8; 4096];
-//!
-//! let response = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         Oauth20DeviceAccessTokenRequestResult::Ok(res) => break res,
-//!         Oauth20DeviceAccessTokenRequestResult::WantsRead => {
-//!             let n = stream.read(&mut buf).unwrap();
-//!             arg = Some(&buf[..n]);
-//!         }
-//!         Oauth20DeviceAccessTokenRequestResult::WantsWrite(bytes) => {
-//!             stream.write_all(&bytes).unwrap();
-//!         }
-//!         Oauth20DeviceAccessTokenRequestResult::Err(err) => panic!("{err}"),
-//!     }
-//! };
-//! # let _ = response;
+//! let send = HttpSendParams::new(request);
+//! let io = Io::<Http>::new();
+//! let coroutine = oauth20_device_access_token_request(io, send, params);
+//! # drop(coroutine);
 //! ```
+
+use core::{fmt, future::Future, time::Duration};
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
+use io_free::{io::Io, vocab::Yields};
 use io_http::{
-    coroutine::*,
-    rfc9110::{
-        request::HttpRequest,
-        send::{HttpSendOutput, HttpSendYield},
-    },
-    rfc9112::send::{Http11Send, Http11SendError},
+    coroutine::{HttpSend, HttpSendError, HttpSendParams},
+    rfc3986::redact::HttpUrlLog,
 };
 use log::{debug, trace};
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 use url::{Url, form_urlencoded::Serializer};
 
-use crate::rfc6749::issue_access_token::{
-    Oauth20AccessTokenErrorParams, Oauth20AccessTokenResponse, Oauth20AccessTokenSuccessParams,
-    parse_http_date,
+use crate::{
+    rfc6749::issue_access_token::{
+        Oauth20AccessTokenErrorCode, Oauth20AccessTokenErrorParams, Oauth20AccessTokenResponse,
+    },
+    send::{
+        OAUTH20_FORM, Oauth20SendError, oauth20_redirect_debug, oauth20_send_body,
+        oauth20_token_send,
+    },
 };
 
+/// How much a `slow_down` answer raises the polling interval.
+///
+/// Refs: <https://datatracker.ietf.org/doc/html/rfc8628#section-3.5>
+const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+
 /// Errors that can occur during the coroutine progression.
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum Oauth20DeviceAccessTokenRequestError {
     /// The HTTP request could not be sent.
     #[error(transparent)]
-    SendHttpRequest(#[from] Http11SendError),
+    SendHttpRequest(#[from] HttpSendError),
     /// The HTTP response could not be parsed.
     #[error(transparent)]
     ParseHttpResponse(#[from] serde_json::Error),
@@ -87,7 +81,7 @@ pub enum Oauth20DeviceAccessTokenRequestError {
     #[error("Unexpected device access token status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {url}")]
+    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
@@ -96,92 +90,67 @@ pub enum Oauth20DeviceAccessTokenRequestError {
     },
 }
 
-/// Result returned by the coroutine's resume function.
-#[derive(Debug)]
-pub enum Oauth20DeviceAccessTokenRequestResult {
-    /// The coroutine has successfully terminated its execution.
-    Ok(Oauth20AccessTokenResponse),
-    /// The coroutine wants the socket to be read into.
-    WantsRead,
-    /// The coroutine wants the given bytes to be written to the
-    /// socket.
-    WantsWrite(Vec<u8>),
-    /// The coroutine encountered an error.
-    Err(Oauth20DeviceAccessTokenRequestError),
-}
-
-/// The I/O-free coroutine for one device-code poll of the token endpoint.
-///
-/// A pending authorization surfaces as a successful exchange whose error code
-/// is `authorization_pending` (or `slow_down`); the caller waits the interval,
-/// then retries with a fresh coroutine (usually over a fresh connection).
-///
-/// Refs: <https://datatracker.ietf.org/doc/html/rfc8628#section-3.4>
-pub struct Oauth20DeviceAccessTokenRequest {
-    send: Http11Send,
-}
-
-impl Oauth20DeviceAccessTokenRequest {
-    /// Creates the coroutine for one device-code poll.
-    pub fn new(request: HttpRequest, body: Oauth20DeviceAccessTokenRequestParams<'_>) -> Self {
-        debug!("prepare device access token request");
-        trace!("url: {}", request.url);
-
-        let request = request
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body.to_body());
-
-        Self {
-            send: Http11Send::new(request),
+impl fmt::Debug for Oauth20DeviceAccessTokenRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendHttpRequest(inner) => f.debug_tuple("SendHttpRequest").field(inner).finish(),
+            Self::ParseHttpResponse(inner) => {
+                f.debug_tuple("ParseHttpResponse").field(inner).finish()
+            }
+            Self::Status(inner) => f.debug_tuple("Status").field(inner).finish(),
+            Self::Redirect { url, code } => oauth20_redirect_debug(f, url, *code),
         }
     }
+}
 
-    /// Makes the coroutine progress.
-    pub fn resume(&mut self, arg: Option<&[u8]>) -> Oauth20DeviceAccessTokenRequestResult {
-        match self.send.resume(arg) {
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. }))
-                if response.status.is_success() =>
-            {
-                debug!("received device access token response");
-                trace!("status: {}", *response.status);
+impl Oauth20SendError for Oauth20DeviceAccessTokenRequestError {
+    fn status(code: u16) -> Self {
+        Self::Status(code)
+    }
 
-                match Oauth20AccessTokenSuccessParams::try_from(response.body.as_slice()) {
-                    Ok(mut res) => {
-                        res.issued_at = response.header("date").and_then(parse_http_date);
-                        Oauth20DeviceAccessTokenRequestResult::Ok(Ok(res))
-                    }
-                    Err(err) => Oauth20DeviceAccessTokenRequestResult::Err(err.into()),
-                }
-            }
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. })) => {
-                debug!("received device access token error response");
-                trace!("status: {}", *response.status);
+    fn redirect(url: Url, code: u16) -> Self {
+        Self::Redirect { url, code }
+    }
+}
 
-                match Oauth20AccessTokenErrorParams::try_from(response.body.as_slice()) {
-                    Ok(res) => Oauth20DeviceAccessTokenRequestResult::Ok(Err(res)),
-                    Err(_) => {
-                        let err = Oauth20DeviceAccessTokenRequestError::Status(*response.status);
-                        Oauth20DeviceAccessTokenRequestResult::Err(err)
-                    }
-                }
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRead) => {
-                Oauth20DeviceAccessTokenRequestResult::WantsRead
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsWrite(bytes)) => {
-                Oauth20DeviceAccessTokenRequestResult::WantsWrite(bytes)
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRedirect { url, response, .. }) => {
-                Oauth20DeviceAccessTokenRequestResult::Err(
-                    Oauth20DeviceAccessTokenRequestError::Redirect {
-                        url,
-                        code: *response.status,
-                    },
-                )
-            }
-            HttpCoroutineState::Complete(Err(err)) => {
-                Oauth20DeviceAccessTokenRequestResult::Err(err.into())
-            }
+/// Polls the token endpoint once with a device code.
+///
+/// `send` carries the request to the token endpoint: the form body and its
+/// content type are set here. A pending authorization surfaces as a
+/// successful exchange whose error code is `authorization_pending` (or
+/// `slow_down`); the caller waits the interval
+/// [`Oauth20AccessTokenErrorParams::device_poll_interval`] gives, then
+/// polls again with a fresh coroutine (usually over a fresh connection).
+///
+/// Refs: <https://datatracker.ietf.org/doc/html/rfc8628#section-3.4>
+pub fn oauth20_device_access_token_request<V: Yields<HttpSend>>(
+    io: Io<V>,
+    send: HttpSendParams,
+    params: Oauth20DeviceAccessTokenRequestParams<'_>,
+) -> impl Future<Output = Result<Oauth20AccessTokenResponse, Oauth20DeviceAccessTokenRequestError>>
++ use<V> {
+    debug!("prepare device access token request");
+    trace!("url: {}", HttpUrlLog(send.request.url.as_str()));
+
+    let send = oauth20_send_body(send, OAUTH20_FORM, params.to_body());
+    oauth20_token_send(io, send, "device access token")
+}
+
+impl Oauth20AccessTokenErrorParams {
+    /// The wait before the next device poll, when this answer to a poll
+    /// asks to keep polling: `interval` on `authorization_pending`,
+    /// `interval` raised by 5 seconds on `slow_down`, and `None` on any
+    /// other code, which ends the flow.
+    ///
+    /// The raise saturates, so no number the server chose reaches
+    /// arithmetic that can panic. Reads no clock.
+    ///
+    /// Refs: <https://datatracker.ietf.org/doc/html/rfc8628#section-3.5>
+    pub fn device_poll_interval(&self, interval: Duration) -> Option<Duration> {
+        match self.error {
+            Oauth20AccessTokenErrorCode::AuthorizationPending => Some(interval),
+            Oauth20AccessTokenErrorCode::SlowDown => Some(interval.saturating_add(SLOW_DOWN_STEP)),
+            _ => None,
         }
     }
 }
@@ -201,7 +170,8 @@ pub struct Oauth20DeviceAccessTokenRequestParams<'a> {
 
 impl<'a> Oauth20DeviceAccessTokenRequestParams<'a> {
     /// Serializes the params into the form-urlencoded request body.
-    // SAFETY: exposes the device code
+    ///
+    /// Exposes the device code.
     pub fn to_serializer(&self) -> Serializer<'a, String> {
         let mut serializer = Serializer::new(String::new());
 
@@ -213,7 +183,8 @@ impl<'a> Oauth20DeviceAccessTokenRequestParams<'a> {
     }
 
     /// Builds the form-urlencoded request body.
-    // SAFETY: exposes the device code
+    ///
+    /// Exposes the device code.
     pub fn to_body(&self) -> Vec<u8> {
         self.to_serializer().finish().into_bytes()
     }
@@ -221,44 +192,93 @@ impl<'a> Oauth20DeviceAccessTokenRequestParams<'a> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use core::time::Duration;
 
-    use io_http::rfc9110::request::HttpRequest;
-    use url::Url;
+    use alloc::vec;
 
-    use crate::rfc8628::token::*;
+    use crate::{
+        rfc8628::token::*,
+        script::{
+            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
+            secret_redirect,
+        },
+    };
 
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        let request = HttpRequest {
-            method: "POST".into(),
-            url: Url::parse("https://example.test/token").unwrap(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        };
+    fn poll(
+        status: u16,
+        body: &str,
+    ) -> Result<Oauth20AccessTokenResponse, Oauth20DeviceAccessTokenRequestError> {
+        let send = post("https://example.test/token");
 
         let params = Oauth20DeviceAccessTokenRequestParams {
             client_id: "client".into(),
             device_code: "device".into(),
         };
 
-        let mut coroutine = Oauth20DeviceAccessTokenRequest::new(request, params);
-        let response = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
-        let mut arg = None;
+        let coroutine = oauth20_device_access_token_request(IO, send, params);
+        script(coroutine, vec![Ok(response(status, &[], body))]).0
+    }
 
-        let result = loop {
-            match coroutine.resume(arg.take()) {
-                Oauth20DeviceAccessTokenRequestResult::WantsWrite(_) => {}
-                Oauth20DeviceAccessTokenRequestResult::WantsRead => arg = Some(response.as_slice()),
-                result => break result,
-            }
+    fn next(body: &str, interval: Duration) -> Option<Duration> {
+        let Ok(Err(err)) = poll(400, body) else {
+            panic!("expected an error response");
         };
 
+        err.device_poll_interval(interval)
+    }
+
+    #[test]
+    fn an_error_status_without_oauth_body_returns_its_status() {
         assert!(matches!(
-            result,
-            Oauth20DeviceAccessTokenRequestResult::Err(
-                Oauth20DeviceAccessTokenRequestError::Status(503)
-            )
+            poll(503, ""),
+            Err(Oauth20DeviceAccessTokenRequestError::Status(503))
         ));
+    }
+
+    #[test]
+    fn a_redirect_shows_no_secret() {
+        let (result, logs) = logged(|| {
+            let send = post(SECRET_URL);
+
+            let params = Oauth20DeviceAccessTokenRequestParams {
+                client_id: "client".into(),
+                device_code: "device".into(),
+            };
+
+            let coroutine = oauth20_device_access_token_request(IO, send, params);
+            script(coroutine, secret_redirect()).0
+        });
+
+        let Err(err @ Oauth20DeviceAccessTokenRequestError::Redirect { .. }) = result else {
+            panic!("expected a redirect, got {result:?}");
+        };
+
+        assert_redirect_redacted(&err, &logs);
+    }
+
+    #[test]
+    fn a_pending_authorization_polls_again_at_the_same_pace() {
+        let body = r#"{"error":"authorization_pending"}"#;
+        let interval = Duration::from_secs(5);
+        assert_eq!(next(body, interval), Some(interval));
+    }
+
+    #[test]
+    fn a_slow_down_raises_the_interval_by_five_seconds() {
+        let body = r#"{"error":"slow_down"}"#;
+        let next = next(body, Duration::from_secs(5));
+        assert_eq!(next, Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_slow_down_at_the_largest_interval_does_not_panic() {
+        let body = r#"{"error":"slow_down"}"#;
+        assert_eq!(next(body, Duration::MAX), Some(Duration::MAX));
+    }
+
+    #[test]
+    fn a_denied_authorization_stops_the_polling() {
+        let body = r#"{"error":"access_denied"}"#;
+        assert_eq!(next(body, Duration::from_secs(5)), None);
     }
 }

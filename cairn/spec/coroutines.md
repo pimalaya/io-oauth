@@ -6,40 +6,58 @@ status: current
 
 # Coroutines
 
-Every OAuth exchange in io-oauth is an I/O-free resumable state machine built on io-http. The caller owns the socket and feeds the coroutine the bytes it read, so the same logic runs blocking, async, or against in-memory buffers in tests.
+Every OAuth exchange in io-oauth is an I/O-free coroutine on io-free: a function asking io-http's exchange request `HttpSend` once, so the host answers it its own way (io-http's layer over a socket, a platform HTTP stack, a script in tests).
 
 ### Requirement: Coroutine shape
-Every coroutine SHALL expose a `new` constructor taking its typed request params and a `resume` method taking the bytes read since the last step. It SHALL NOT perform I/O itself.
+Every coroutine SHALL be a function taking the vocabulary token `Io<V>`, `V` bound by `Yields<HttpSend>` alone, the `HttpSendParams` of the request it posts (method, URL, headers, network profile, body bound) and its typed params, and SHALL return a future asking exactly one `HttpSend`, the body and its content type set by the coroutine. It SHALL NOT perform I/O itself.
+
+#### Scenario: A host answering the exchange
+- GIVEN a caller running a token exchange
+- WHEN the coroutine asks `HttpSend`
+- THEN the host sends the request its own way (io-http's layer, a platform stack) and replies with the response
 
 ### Requirement: Per-coroutine result enum
-A `resume` step SHALL return the coroutine's own `Result`-suffixed enum, carrying the terminal output, a read request, a write request or an error. Each coroutine declares its own enum rather than sharing a crate-wide trait, so a step names exactly the outputs and errors that exchange can produce.
+The future SHALL complete with the coroutine's response or its own `Error`-suffixed enum, each coroutine declaring its own so it names exactly the errors that exchange can produce, its send variant wrapping io-http's `HttpSendError` (`Connect` for a connection that could not open, `Net` for a failure once the exchange started).
 
-#### Scenario: Coroutine wants bytes
-- GIVEN a caller pumping a token exchange
-- WHEN the coroutine yields a read request
-- THEN the caller reads from its own socket and resumes with the bytes it got
+#### Scenario: A refused connection
+- GIVEN a host failing the connection to the token endpoint
+- WHEN the coroutine reads its reply
+- THEN it ends with its send error wrapping `HttpSendError::Connect`
 
 ### Requirement: Redirects are errors
-An unexpected 3xx SHALL surface as a redirect error carrying the target URL and the status code. A coroutine SHALL NOT follow a redirect itself.
+A 301, 302, 303, 307 or 308 whose `Location` resolves against the request URL SHALL surface as a redirect error carrying the resolved target and the status code. A coroutine SHALL NOT follow a redirect itself. Another 3xx SHALL be read as any error status. A host answering `HttpSend` (io-http's layer, which returns redirects as values, or an application's own stack) SHALL return a 3xx response as it came, never follow it, and the docs of `Oauth20Client` and `Oauth20ClientAsync` SHALL say so: a platform stack following redirects by default would resend the code, the PKCE verifier, the refresh token, the client secret or the assertion an exchange posts to another origin.
+
+#### Scenario: A relative location
+- GIVEN a token request to `https://example.test/token`
+- WHEN the endpoint answers 307 with `Location: /elsewhere`
+- THEN the coroutine ends with a redirect to `https://example.test/elsewhere` and 307
 
 ### Requirement: Error status without an OAuth body
 A non-success status whose body is not the OAuth error object SHALL surface, in every coroutine, as an error carrying the status code, so a caller tells a 503 or a 429 from a malformed reply. A success status whose body does not parse SHALL stay a parse error.
 
 #### Scenario: Gateway answers in HTML
-- GIVEN a caller pumping a token exchange
+- GIVEN a caller running a token exchange
 - WHEN the endpoint answers 503 with an HTML page
 - THEN the coroutine ends with an error carrying 503
 
 ### Requirement: Invalid request head
-A request whose method or header name is not a token, whose header value holds a CR, a LF or a NUL, or which sets `Transfer-Encoding`, SHALL fail the first `resume` of every coroutine with its send error wrapping `Http11SendError::InvalidRequest`, before any write request.
+A request whose method or header name is not a token, whose header value holds a CR, a LF or a NUL, or which sets `Transfer-Encoding`, SHALL be refused by the host answering `HttpSend`: io-http's layer refuses it with `Http11SendError::InvalidRequest` before any connection, which the coroutine returns in its send error (`HttpSendError::Send`).
 
 #### Scenario: Header value holds a line break
 - GIVEN a request carrying a header whose value holds a CRLF
-- WHEN the caller resumes the coroutine for the first time
-- THEN the coroutine ends with an invalid request error naming the header, and nothing was handed out to write
+- WHEN the coroutine runs through io-http's layer
+- THEN it ends with an invalid request error naming the header, and no network request was asked
 
 ### Requirement: One exchange per coroutine
 A coroutine SHALL model exactly one HTTP exchange. A flow needing several exchanges (device polling, a grant followed by a refresh) SHALL be driven by the caller, which builds a fresh coroutine per exchange.
 
 ### Requirement: Clock-free
 The coroutine layer SHALL read no clock. Time-dependent values (the JWT `iat`, `exp` and `nbf` claims, the polling deadline) SHALL be provided by the caller, the std client being the layer allowed to read a clock.
+
+### Requirement: URLs are shown redacted
+The message and the `Debug` of the redirect error of every coroutine SHALL show its target as io-http's `HttpUrlLog` shows it (userinfo marked `[REDACTED]@`, query values redacted behind their keys, no fragment), the `url` field keeping the target whole. A coroutine logging the URL it posts to SHALL log it the same way.
+
+#### Scenario: A redirect to a URL carrying secrets
+- GIVEN a coroutine posting to `https://alice:hunter2@example.test/token?token=s3cr3t`, answered `302` with `Location: https://alice:hunter2@other.test/x?token=s3cr3t#frag`
+- WHEN its error is printed with `{}` and `{:?}`, and its log lines are captured
+- THEN the error shows `https://[REDACTED]@other.test/x?token=[REDACTED]`, the log the request URL redacted, and neither `hunter2`, `s3cr3t` nor the fragment appears in any of them

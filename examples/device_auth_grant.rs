@@ -1,10 +1,22 @@
+//! Device authorization grant example (RFC 8628).
+//!
+//! Requests a device and user code pair, shows the user where to enter
+//! the code, then polls the token endpoint until the user completes the
+//! flow, the std client sleeping between polls.
+//!
+//! Inputs come from the environment or interactive prompts: CLIENT_ID,
+//! SCOPE, DEVICE_AUTHORIZATION_URI and TOKEN_URI.
+
 use std::{
     env,
     io::{Write, stdin, stdout},
 };
 
-use io_oauth::{client::Oauth20ClientStd, rfc8628::auth::*};
-use pimalaya_stream::tls::Tls;
+use io_oauth::{
+    client::{Oauth20Client, Oauth20ClientStd},
+    rfc8628::auth::*,
+};
+use pimalaya_stream::net::NetHost;
 use secrecy::ExposeSecret;
 use url::Url;
 
@@ -31,11 +43,7 @@ fn main() {
         Err(_) => read_line("Token URL?").parse().unwrap(),
     };
 
-    let tls = Tls::default();
-    let mut client = Oauth20ClientStd::connect(token_uri, &tls, client_id.as_str()).unwrap();
-
-    // NOTE: step 1, device authorization request: obtain the device
-    // and user codes
+    let mut client = Oauth20ClientStd::new(NetHost::default(), token_uri, client_id.as_str());
 
     let params = Oauth20DeviceAuthRequestParams {
         client_id: client_id.as_str().into(),
@@ -60,10 +68,7 @@ fn main() {
     }
     println!();
 
-    // NOTE: step 2, device access token request: poll the token
-    // endpoint until the user completes the flow
-
-    match client.await_device_access_token(&tls, &device).unwrap() {
+    match client.await_device_access_token(&device).unwrap() {
         Ok(res) => {
             println!("access token: {:?}", res.access_token.expose_secret());
             println!();

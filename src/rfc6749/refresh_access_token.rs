@@ -5,47 +5,35 @@
 //!
 //! # Example
 //!
-//! ```rust,no_run
-//! use std::{
-//!     io::{Read, Write},
-//!     net::TcpStream,
-//! };
+//! The coroutine asks one [`HttpSend`] of its host, which the crate root
+//! shows answering it.
 //!
-//! use io_http::rfc9110::request::HttpRequest;
+//! ```rust
+//! use io_free::io::Io;
+//! use io_http::{
+//!     coroutine::{Http, HttpSendParams},
+//!     rfc9110::request::HttpRequest,
+//! };
 //! use io_oauth::rfc6749::refresh_access_token::*;
 //! use url::Url;
 //!
-//! let token_url = Url::parse("https://example.com/token").unwrap();
 //! let request = HttpRequest {
 //!     method: "POST".into(),
-//!     url: token_url.clone(),
+//!     url: Url::parse("https://example.com/token").unwrap(),
 //!     headers: Vec::new(),
 //!     body: Vec::new(),
-//! }
-//! .header("Host", token_url.host_str().unwrap());
-//!
-//! let params = Oauth20AccessTokenRefreshParams::new("client-id", "the-refresh-token");
-//!
-//! let mut stream = TcpStream::connect("example.com:443").unwrap();
-//! let mut coroutine = Oauth20AccessTokenRefresh::new(request, params);
-//! let mut arg: Option<&[u8]> = None;
-//! let mut buf = [0u8; 4096];
-//!
-//! let response = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         Oauth20AccessTokenRefreshResult::Ok(res) => break res,
-//!         Oauth20AccessTokenRefreshResult::WantsRead => {
-//!             let n = stream.read(&mut buf).unwrap();
-//!             arg = Some(&buf[..n]);
-//!         }
-//!         Oauth20AccessTokenRefreshResult::WantsWrite(bytes) => {
-//!             stream.write_all(&bytes).unwrap();
-//!         }
-//!         Oauth20AccessTokenRefreshResult::Err(err) => panic!("{err}"),
-//!     }
 //! };
-//! # let _ = response;
+//!
+//! let params = Oauth20AccessTokenRefreshParams::new("id", "token");
+//! let send = HttpSendParams::new(request);
+//! let io = Io::<Http>::new();
+//! let coroutine = oauth20_access_token_refresh(io, send, params);
+//! # drop(coroutine);
 //! ```
+//!
+//! [`HttpSend`]: io_http::coroutine::HttpSend
+
+use core::{fmt, future::Future};
 
 use alloc::{
     borrow::Cow,
@@ -54,30 +42,30 @@ use alloc::{
     vec::Vec,
 };
 
+use io_free::{io::Io, vocab::Yields};
 use io_http::{
-    coroutine::*,
-    rfc9110::{
-        request::HttpRequest,
-        send::{HttpSendOutput, HttpSendYield},
-    },
-    rfc9112::send::{Http11Send, Http11SendError},
+    coroutine::{HttpSend, HttpSendError, HttpSendParams},
+    rfc3986::redact::HttpUrlLog,
 };
 use log::{debug, trace};
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 use url::{Url, form_urlencoded::Serializer};
 
-use crate::rfc6749::issue_access_token::{
-    Oauth20AccessTokenErrorParams, Oauth20AccessTokenResponse, Oauth20AccessTokenSuccessParams,
-    parse_http_date,
+use crate::{
+    rfc6749::issue_access_token::Oauth20AccessTokenResponse,
+    send::{
+        OAUTH20_FORM, Oauth20SendError, oauth20_redirect_debug, oauth20_send_body,
+        oauth20_token_send,
+    },
 };
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum Oauth20AccessTokenRefreshError {
     /// The HTTP request could not be sent.
     #[error(transparent)]
-    SendHttpRefresh(#[from] Http11SendError),
+    SendHttpRefresh(#[from] HttpSendError),
     /// The HTTP response could not be parsed.
     #[error(transparent)]
     ParseHttpResponse(#[from] serde_json::Error),
@@ -85,7 +73,7 @@ pub enum Oauth20AccessTokenRefreshError {
     #[error("Unexpected access token refresh status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {url}")]
+    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
@@ -94,87 +82,46 @@ pub enum Oauth20AccessTokenRefreshError {
     },
 }
 
-/// Result returned by the coroutine's resume function.
-#[derive(Debug)]
-pub enum Oauth20AccessTokenRefreshResult {
-    /// The coroutine has successfully terminated its execution.
-    Ok(Oauth20AccessTokenResponse),
-    /// The coroutine wants the socket to be read into.
-    WantsRead,
-    /// The coroutine wants the given bytes to be written to the socket.
-    WantsWrite(Vec<u8>),
-    /// The coroutine encountered an error.
-    Err(Oauth20AccessTokenRefreshError),
+impl fmt::Debug for Oauth20AccessTokenRefreshError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendHttpRefresh(inner) => f.debug_tuple("SendHttpRefresh").field(inner).finish(),
+            Self::ParseHttpResponse(inner) => {
+                f.debug_tuple("ParseHttpResponse").field(inner).finish()
+            }
+            Self::Status(inner) => f.debug_tuple("Status").field(inner).finish(),
+            Self::Redirect { url, code } => oauth20_redirect_debug(f, url, *code),
+        }
+    }
 }
 
-/// The I/O-free coroutine to refresh an access token.
+impl Oauth20SendError for Oauth20AccessTokenRefreshError {
+    fn status(code: u16) -> Self {
+        Self::Status(code)
+    }
+
+    fn redirect(url: Url, code: u16) -> Self {
+        Self::Redirect { url, code }
+    }
+}
+
+/// Refreshes an access token.
+///
+/// `send` carries the request to the token endpoint: the form body and its
+/// content type are set here.
 ///
 /// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-6>
-pub struct Oauth20AccessTokenRefresh {
-    send: Http11Send,
-}
+pub fn oauth20_access_token_refresh<V: Yields<HttpSend>>(
+    io: Io<V>,
+    send: HttpSendParams,
+    params: Oauth20AccessTokenRefreshParams<'_>,
+) -> impl Future<Output = Result<Oauth20AccessTokenResponse, Oauth20AccessTokenRefreshError>> + use<V>
+{
+    debug!("prepare access token refresh request");
+    trace!("url: {}", HttpUrlLog(send.request.url.as_str()));
 
-impl Oauth20AccessTokenRefresh {
-    /// Creates a new I/O-free coroutine to refresh an access token.
-    pub fn new(request: HttpRequest, body: Oauth20AccessTokenRefreshParams<'_>) -> Self {
-        debug!("prepare access token refresh request");
-        trace!("url: {}", request.url);
-
-        let request = request
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body.to_body());
-
-        Self {
-            send: Http11Send::new(request),
-        }
-    }
-
-    /// Makes the coroutine progress.
-    pub fn resume(&mut self, arg: Option<&[u8]>) -> Oauth20AccessTokenRefreshResult {
-        match self.send.resume(arg) {
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. }))
-                if response.status.is_success() =>
-            {
-                debug!("received access token refresh response");
-                trace!("status: {}", *response.status);
-
-                match Oauth20AccessTokenSuccessParams::try_from(response.body.as_slice()) {
-                    Ok(mut res) => {
-                        res.issued_at = response.header("date").and_then(parse_http_date);
-                        Oauth20AccessTokenRefreshResult::Ok(Ok(res))
-                    }
-                    Err(err) => Oauth20AccessTokenRefreshResult::Err(err.into()),
-                }
-            }
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. })) => {
-                debug!("received access token refresh error response");
-                trace!("status: {}", *response.status);
-
-                match Oauth20AccessTokenErrorParams::try_from(response.body.as_slice()) {
-                    Ok(res) => Oauth20AccessTokenRefreshResult::Ok(Err(res)),
-                    Err(_) => {
-                        let err = Oauth20AccessTokenRefreshError::Status(*response.status);
-                        Oauth20AccessTokenRefreshResult::Err(err)
-                    }
-                }
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRead) => {
-                Oauth20AccessTokenRefreshResult::WantsRead
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsWrite(bytes)) => {
-                Oauth20AccessTokenRefreshResult::WantsWrite(bytes)
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRedirect { url, response, .. }) => {
-                Oauth20AccessTokenRefreshResult::Err(Oauth20AccessTokenRefreshError::Redirect {
-                    url,
-                    code: *response.status,
-                })
-            }
-            HttpCoroutineState::Complete(Err(err)) => {
-                Oauth20AccessTokenRefreshResult::Err(err.into())
-            }
-        }
-    }
+    let send = oauth20_send_body(send, OAUTH20_FORM, params.to_body());
+    oauth20_token_send(io, send, "access token refresh")
 }
 
 /// The refresh access token request parameters.
@@ -210,6 +157,8 @@ impl<'a> Oauth20AccessTokenRefreshParams<'a> {
     }
 
     /// Serializes the params into the form-urlencoded request body.
+    ///
+    /// Exposes the client secret and the refresh token.
     pub fn to_serializer(&self) -> Serializer<'a, String> {
         let mut serializer = Serializer::new(String::new());
 
@@ -239,7 +188,8 @@ impl<'a> Oauth20AccessTokenRefreshParams<'a> {
     }
 
     /// Builds the form-urlencoded request body.
-    // SAFETY: exposes the client secret and the refresh token
+    ///
+    /// Exposes the client secret and the refresh token.
     pub fn to_body(&self) -> Vec<u8> {
         self.to_serializer().finish().into_bytes()
     }
@@ -247,38 +197,42 @@ impl<'a> Oauth20AccessTokenRefreshParams<'a> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use alloc::vec;
 
-    use io_http::rfc9110::request::HttpRequest;
-    use url::Url;
-
-    use crate::rfc6749::refresh_access_token::*;
+    use crate::{
+        rfc6749::refresh_access_token::*,
+        script::{
+            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
+            secret_redirect,
+        },
+    };
 
     #[test]
     fn an_error_status_without_oauth_body_returns_its_status() {
-        let request = HttpRequest {
-            method: "POST".into(),
-            url: Url::parse("https://example.test/token").unwrap(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        };
-
+        let send = post("https://example.test/token");
         let params = Oauth20AccessTokenRefreshParams::new("client", "token");
-        let mut coroutine = Oauth20AccessTokenRefresh::new(request, params);
-        let response = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
-        let mut arg = None;
-
-        let result = loop {
-            match coroutine.resume(arg.take()) {
-                Oauth20AccessTokenRefreshResult::WantsWrite(_) => {}
-                Oauth20AccessTokenRefreshResult::WantsRead => arg = Some(response.as_slice()),
-                result => break result,
-            }
-        };
+        let coroutine = oauth20_access_token_refresh(IO, send, params);
+        let (result, _) = script(coroutine, vec![Ok(response(503, &[], ""))]);
 
         assert!(matches!(
             result,
-            Oauth20AccessTokenRefreshResult::Err(Oauth20AccessTokenRefreshError::Status(503))
+            Err(Oauth20AccessTokenRefreshError::Status(503))
         ));
+    }
+
+    #[test]
+    fn a_redirect_shows_no_secret() {
+        let (result, logs) = logged(|| {
+            let send = post(SECRET_URL);
+            let params = Oauth20AccessTokenRefreshParams::new("client", "token");
+            let coroutine = oauth20_access_token_refresh(IO, send, params);
+            script(coroutine, secret_redirect()).0
+        });
+
+        let Err(err @ Oauth20AccessTokenRefreshError::Redirect { .. }) = result else {
+            panic!("expected a redirect, got {result:?}");
+        };
+
+        assert_redirect_redacted(&err, &logs);
     }
 }

@@ -6,24 +6,24 @@
 //!
 //! # Example
 //!
-//! ```rust,no_run
-//! use std::{
-//!     io::{Read, Write},
-//!     net::TcpStream,
-//! };
+//! The coroutine asks one [`HttpSend`] of its host, which the crate root
+//! shows answering it.
 //!
-//! use io_http::rfc9110::request::HttpRequest;
+//! ```rust
+//! use io_free::io::Io;
+//! use io_http::{
+//!     coroutine::{Http, HttpSendParams},
+//!     rfc9110::request::HttpRequest,
+//! };
 //! use io_oauth::rfc6749::access_token_request::*;
 //! use url::Url;
 //!
-//! let token_url = Url::parse("https://example.com/token").unwrap();
 //! let request = HttpRequest {
 //!     method: "POST".into(),
-//!     url: token_url.clone(),
+//!     url: Url::parse("https://example.com/token").unwrap(),
 //!     headers: Vec::new(),
 //!     body: Vec::new(),
-//! }
-//! .header("Host", token_url.host_str().unwrap());
+//! };
 //!
 //! let params = Oauth20AccessTokenRequestParams {
 //!     code: "the-authorization-code".into(),
@@ -34,38 +34,22 @@
 //!     resource: Vec::new(),
 //! };
 //!
-//! let mut stream = TcpStream::connect("example.com:443").unwrap();
-//! let mut coroutine = Oauth20AccessTokenRequest::new(request, params);
-//! let mut arg: Option<&[u8]> = None;
-//! let mut buf = [0u8; 4096];
-//!
-//! let response = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         Oauth20AccessTokenRequestResult::Ok(res) => break res,
-//!         Oauth20AccessTokenRequestResult::WantsRead => {
-//!             let n = stream.read(&mut buf).unwrap();
-//!             arg = Some(&buf[..n]);
-//!         }
-//!         Oauth20AccessTokenRequestResult::WantsWrite(bytes) => {
-//!             stream.write_all(&bytes).unwrap();
-//!         }
-//!         Oauth20AccessTokenRequestResult::Err(err) => panic!("{err}"),
-//!     }
-//! };
-//! # let _ = response;
+//! let send = HttpSendParams::new(request);
+//! let io = Io::<Http>::new();
+//! let coroutine = oauth20_access_token_request(io, send, params);
+//! # drop(coroutine);
 //! ```
+//!
+//! [`HttpSend`]: io_http::coroutine::HttpSend
 
-use core::fmt;
+use core::{fmt, future::Future};
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
+use io_free::{io::Io, vocab::Yields};
 use io_http::{
-    coroutine::*,
-    rfc9110::{
-        request::HttpRequest,
-        send::{HttpSendOutput, HttpSendYield},
-    },
-    rfc9112::send::{Http11Send, Http11SendError},
+    coroutine::{HttpSend, HttpSendError, HttpSendParams},
+    rfc3986::redact::HttpUrlLog,
 };
 use log::{debug, trace};
 use secrecy::{ExposeSecret, SecretString};
@@ -73,11 +57,12 @@ use thiserror::Error;
 use url::{Url, form_urlencoded::Serializer};
 
 use crate::{
-    rfc6749::issue_access_token::{
-        Oauth20AccessTokenErrorParams, Oauth20AccessTokenResponse, Oauth20AccessTokenSuccessParams,
-        parse_http_date,
-    },
+    rfc6749::issue_access_token::Oauth20AccessTokenResponse,
     rfc7636::pkce::Oauth20PkceCodeVerifier,
+    send::{
+        OAUTH20_FORM, Oauth20SendError, oauth20_redirect_debug, oauth20_send_body,
+        oauth20_token_send,
+    },
 };
 
 /// The access token request parameters, exchanging the authorization code.
@@ -110,7 +95,8 @@ pub struct Oauth20AccessTokenRequestParams<'a> {
 
 impl<'a> Oauth20AccessTokenRequestParams<'a> {
     /// Serializes the params into the form-urlencoded request body.
-    // SAFETY: this function exposes the code and the PKCE code verifier
+    ///
+    /// Exposes the code, the client secret and the PKCE code verifier.
     pub fn to_form_url_encoded_serializer(&self) -> Serializer<'a, String> {
         let mut serializer = Serializer::new(String::new());
 
@@ -140,18 +126,19 @@ impl<'a> Oauth20AccessTokenRequestParams<'a> {
     }
 
     /// Builds the form-urlencoded request body.
-    // SAFETY: exposes the code, the client secret and the PKCE code verifier
+    ///
+    /// Exposes the code, the client secret and the PKCE code verifier.
     pub fn to_body(&self) -> Vec<u8> {
         self.to_form_url_encoded_serializer().finish().into_bytes()
     }
 }
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum Oauth20AccessTokenRequestError {
     /// The HTTP request could not be sent.
     #[error(transparent)]
-    SendHttpRequest(#[from] Http11SendError),
+    SendHttpRequest(#[from] HttpSendError),
     /// The HTTP response could not be parsed.
     #[error(transparent)]
     ParseHttpResponse(#[from] serde_json::Error),
@@ -159,7 +146,7 @@ pub enum Oauth20AccessTokenRequestError {
     #[error("Unexpected access token status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {url}")]
+    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
@@ -168,95 +155,49 @@ pub enum Oauth20AccessTokenRequestError {
     },
 }
 
-/// Result returned by the coroutine's resume function.
-#[derive(Debug)]
-pub enum Oauth20AccessTokenRequestResult {
-    /// The coroutine has successfully terminated its execution.
-    Ok(Oauth20AccessTokenResponse),
-    /// The coroutine wants the socket to be read into.
-    WantsRead,
-    /// The coroutine wants the given bytes to be written to the socket.
-    WantsWrite(Vec<u8>),
-    /// The coroutine encountered an error.
-    Err(Oauth20AccessTokenRequestError),
+impl fmt::Debug for Oauth20AccessTokenRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendHttpRequest(inner) => f.debug_tuple("SendHttpRequest").field(inner).finish(),
+            Self::ParseHttpResponse(inner) => {
+                f.debug_tuple("ParseHttpResponse").field(inner).finish()
+            }
+            Self::Status(inner) => f.debug_tuple("Status").field(inner).finish(),
+            Self::Redirect { url, code } => oauth20_redirect_debug(f, url, *code),
+        }
+    }
 }
 
-/// The I/O-free coroutine to exchange an authorization code for an access
-/// token.
+impl Oauth20SendError for Oauth20AccessTokenRequestError {
+    fn status(code: u16) -> Self {
+        Self::Status(code)
+    }
+
+    fn redirect(url: Url, code: u16) -> Self {
+        Self::Redirect { url, code }
+    }
+}
+
+/// Exchanges an authorization code for an access token.
+///
+/// `send` carries the request to the token endpoint (its method, URL and
+/// headers, the client authentication among them), the network profile
+/// and the body bound: the form body and its content type are set here.
+/// The coroutine asks one [`HttpSend`] and completes with the issued
+/// token, or the error params of a rejected request.
 ///
 /// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-4.1>
-pub struct Oauth20AccessTokenRequest {
-    send: Http11Send,
-}
+pub fn oauth20_access_token_request<V: Yields<HttpSend>>(
+    io: Io<V>,
+    send: HttpSendParams,
+    params: Oauth20AccessTokenRequestParams<'_>,
+) -> impl Future<Output = Result<Oauth20AccessTokenResponse, Oauth20AccessTokenRequestError>> + use<V>
+{
+    debug!("prepare access token request");
+    trace!("url: {}", HttpUrlLog(send.request.url.as_str()));
 
-impl fmt::Debug for Oauth20AccessTokenRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Oauth20AccessTokenRequest")
-            .finish_non_exhaustive()
-    }
-}
-
-impl Oauth20AccessTokenRequest {
-    /// Creates the coroutine to exchange an authorization code.
-    pub fn new(request: HttpRequest, body: Oauth20AccessTokenRequestParams<'_>) -> Self {
-        debug!("prepare access token request");
-        trace!("url: {}", request.url);
-
-        let request = request
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body.to_body());
-
-        Self {
-            send: Http11Send::new(request),
-        }
-    }
-
-    /// Makes the coroutine progress.
-    pub fn resume(&mut self, arg: Option<&[u8]>) -> Oauth20AccessTokenRequestResult {
-        match self.send.resume(arg) {
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. }))
-                if response.status.is_success() =>
-            {
-                debug!("received access token response");
-                trace!("status: {}", *response.status);
-
-                match Oauth20AccessTokenSuccessParams::try_from(response.body.as_slice()) {
-                    Ok(mut res) => {
-                        res.issued_at = response.header("date").and_then(parse_http_date);
-                        Oauth20AccessTokenRequestResult::Ok(Ok(res))
-                    }
-                    Err(err) => Oauth20AccessTokenRequestResult::Err(err.into()),
-                }
-            }
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. })) => {
-                debug!("received access token error response");
-                trace!("status: {}", *response.status);
-
-                match Oauth20AccessTokenErrorParams::try_from(response.body.as_slice()) {
-                    Ok(res) => Oauth20AccessTokenRequestResult::Ok(Err(res)),
-                    Err(_) => {
-                        let err = Oauth20AccessTokenRequestError::Status(*response.status);
-                        Oauth20AccessTokenRequestResult::Err(err)
-                    }
-                }
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRead) => {
-                Oauth20AccessTokenRequestResult::WantsRead
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsWrite(bytes)) => {
-                Oauth20AccessTokenRequestResult::WantsWrite(bytes)
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRedirect { url, response, .. }) => {
-                Oauth20AccessTokenRequestResult::Err(Oauth20AccessTokenRequestError::Redirect {
-                    url,
-                    code: *response.status,
-                })
-            }
-            HttpCoroutineState::Complete(Err(err)) => {
-                Oauth20AccessTokenRequestResult::Err(err.into())
-            }
-        }
-    }
+    let send = oauth20_send_body(send, OAUTH20_FORM, params.to_body());
+    oauth20_token_send(io, send, "access token")
 }
 
 #[cfg(test)]
@@ -264,59 +205,49 @@ mod tests {
     use alloc::{format, string::String, vec, vec::Vec};
 
     use io_http::{
-        rfc9110::request::{HttpRequest, HttpRequestError},
+        coroutine::{HttpSendError, HttpSendParams},
+        rfc9110::request::HttpRequestError,
         rfc9112::send::Http11SendError,
     };
     use url::Url;
 
-    use crate::rfc6749::{access_token_request::*, issue_access_token::*};
+    use crate::{
+        rfc6749::{access_token_request::*, issue_access_token::*},
+        script::{
+            IO, SECRET_URL, assert_redirect_redacted, layer, logged, post, response, script,
+            secret_redirect,
+        },
+    };
 
-    fn request() -> HttpRequest {
-        HttpRequest {
-            method: "POST".into(),
-            url: Url::parse("https://example.test/token").unwrap(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        }
-    }
-
-    fn coroutine(code: &'static str) -> Oauth20AccessTokenRequest {
-        coroutine_from(request(), code)
-    }
-
-    fn coroutine_from(request: HttpRequest, code: &'static str) -> Oauth20AccessTokenRequest {
-        let params = Oauth20AccessTokenRequestParams {
+    fn params(code: &'static str) -> Oauth20AccessTokenRequestParams<'static> {
+        Oauth20AccessTokenRequestParams {
             code: code.into(),
             redirect_uri: None,
             client_id: "client".into(),
             client_secret: None,
             pkce_code_verifier: None,
             resource: Vec::new(),
-        };
-
-        Oauth20AccessTokenRequest::new(request, params)
+        }
     }
 
-    fn exchange(status: &str, body: &str) -> Oauth20AccessTokenRequestResult {
-        let len = body.len();
-        let response = format!("HTTP/1.1 {status}\r\nContent-Length: {len}\r\n\r\n{body}");
-        let mut coroutine = coroutine("code");
-        let mut arg = None;
-
-        loop {
-            match coroutine.resume(arg.take()) {
-                Oauth20AccessTokenRequestResult::WantsWrite(_) => {}
-                Oauth20AccessTokenRequestResult::WantsRead => arg = Some(response.as_bytes()),
-                result => return result,
-            }
-        }
+    fn exchange(
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (
+        Result<Oauth20AccessTokenResponse, Oauth20AccessTokenRequestError>,
+        Vec<HttpSendParams>,
+    ) {
+        let send = post("https://example.test/token");
+        let coroutine = oauth20_access_token_request(IO, send, params("code"));
+        script(coroutine, vec![Ok(response(status, headers, body))])
     }
 
     #[test]
     fn a_number_lifetime_is_kept() {
         let body = r#"{"access_token":"t","token_type":"example","expires_in":3600}"#;
 
-        let Oauth20AccessTokenRequestResult::Ok(Ok(res)) = exchange("200 OK", body) else {
+        let (Ok(Ok(res)), _) = exchange(200, &[], body) else {
             panic!("expected a token");
         };
 
@@ -328,7 +259,7 @@ mod tests {
     fn a_numeric_string_lifetime_is_accepted() {
         let body = r#"{"access_token":"t","token_type":"Bearer","expires_in":"3600"}"#;
 
-        let Oauth20AccessTokenRequestResult::Ok(Ok(res)) = exchange("200 OK", body) else {
+        let (Ok(Ok(res)), _) = exchange(200, &[], body) else {
             panic!("expected a token");
         };
 
@@ -339,7 +270,7 @@ mod tests {
     fn a_missing_token_type_defaults_to_bearer() {
         let body = r#"{"access_token":"t","refresh_token":"r"}"#;
 
-        let Oauth20AccessTokenRequestResult::Ok(Ok(res)) = exchange("200 OK", body) else {
+        let (Ok(Ok(res)), _) = exchange(200, &[], body) else {
             panic!("expected a token");
         };
 
@@ -348,10 +279,22 @@ mod tests {
     }
 
     #[test]
-    fn an_oauth_error_body_returns_its_code() {
-        let result = exchange("400 Bad Request", r#"{"error":"invalid_grant"}"#);
+    fn the_date_header_sets_the_issuance_instant() {
+        let body = r#"{"access_token":"t"}"#;
+        let date = [("Date", "Thu, 01 Jan 1970 00:01:40 GMT")];
 
-        let Oauth20AccessTokenRequestResult::Ok(Err(err)) = result else {
+        let (Ok(Ok(res)), _) = exchange(200, &date, body) else {
+            panic!("expected a token");
+        };
+
+        assert_eq!(res.issued_at, Some(100));
+    }
+
+    #[test]
+    fn an_oauth_error_body_returns_its_code() {
+        let (result, _) = exchange(400, &[], r#"{"error":"invalid_grant"}"#);
+
+        let Ok(Err(err)) = result else {
             panic!("expected an error response");
         };
 
@@ -360,24 +303,70 @@ mod tests {
 
     #[test]
     fn an_error_status_without_oauth_body_returns_its_status() {
-        let result = exchange("503 Service Unavailable", "<html>down</html>");
+        let (result, _) = exchange(503, &[], "<html>down</html>");
 
         assert!(matches!(
             result,
-            Oauth20AccessTokenRequestResult::Err(Oauth20AccessTokenRequestError::Status(503))
+            Err(Oauth20AccessTokenRequestError::Status(503))
         ));
     }
 
     #[test]
-    fn a_header_value_holding_a_line_break_fails_before_any_write() {
-        let request = request().header("X-Tenant", "a\r\nX-Injected: b");
-        let mut coroutine = coroutine_from(request, "code");
+    fn a_redirect_returns_its_target() {
+        let location = [("Location", "/elsewhere")];
+        let (result, _) = exchange(307, &location, "");
 
-        let Oauth20AccessTokenRequestResult::Err(err) = coroutine.resume(None) else {
-            panic!("expected an error at the first resume");
+        let Err(Oauth20AccessTokenRequestError::Redirect { url, code }) = result else {
+            panic!("expected a redirect, got {result:?}");
         };
 
-        let Oauth20AccessTokenRequestError::SendHttpRequest(err) = err else {
+        assert_eq!(url.as_str(), "https://example.test/elsewhere");
+        assert_eq!(code, 307);
+    }
+
+    #[test]
+    fn a_redirect_shows_no_secret() {
+        let (result, logs) = logged(|| {
+            let send = post(SECRET_URL);
+            let params = params("code");
+            let coroutine = oauth20_access_token_request(IO, send, params);
+            script(coroutine, secret_redirect()).0
+        });
+
+        let Err(err @ Oauth20AccessTokenRequestError::Redirect { .. }) = result else {
+            panic!("expected a redirect, got {result:?}");
+        };
+
+        assert_redirect_redacted(&err, &logs);
+    }
+
+    #[test]
+    fn the_body_is_posted_as_a_form() {
+        let body = r#"{"access_token":"t"}"#;
+        let (_, sent) = exchange(200, &[], body);
+
+        let request = &sent[0].request;
+        let content_type = ("Content-Type".into(), OAUTH20_FORM.into());
+        assert_eq!(request.method, "POST");
+        assert!(request.headers.contains(&content_type));
+        assert_eq!(
+            request.body,
+            b"grant_type=authorization_code&code=code&client_id=client"
+        );
+    }
+
+    #[test]
+    fn a_header_value_holding_a_line_break_fails_before_any_write() {
+        let mut send = post("https://example.test/token");
+        send.request = send.request.header("X-Tenant", "a\r\nX-Injected: b");
+
+        let coroutine = oauth20_access_token_request(IO, send, params("code"));
+
+        let Err(err) = layer(coroutine) else {
+            panic!("expected an error before any connection");
+        };
+
+        let Oauth20AccessTokenRequestError::SendHttpRequest(HttpSendError::Send(err)) = err else {
             panic!("expected a send error, got {err:?}");
         };
 
@@ -388,10 +377,13 @@ mod tests {
 
     #[test]
     fn debug_hides_the_request_body() {
-        let debug = format!("{:?}", coroutine("s3cr3t-code"));
-        let bytes = format!("{:?}", b"s3cr3t-code");
+        let send = post("https://example.test/token");
+        let coroutine = oauth20_access_token_request(IO, send, params("s3cr3t-code"));
+        let reply = Ok(response(400, &[], r#"{"error":"invalid_grant"}"#));
+        let (_, sent) = script(coroutine, vec![reply]);
 
-        assert!(!debug.contains(bytes.trim_matches(['[', ']'])), "{debug}");
+        let debug = format!("{:?}", sent[0]);
+        assert!(!debug.contains("s3cr3t-code"), "{debug}");
     }
 
     #[test]

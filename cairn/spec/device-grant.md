@@ -32,3 +32,11 @@ A pending authorization SHALL surface as a successful exchange whose error code 
 - GIVEN a caller polling at the advertised interval
 - WHEN a poll answers `slow_down`
 - THEN the caller raises its interval by 5 seconds and keeps polling
+
+### Requirement: When to poll next
+`Oauth20AccessTokenErrorParams::device_poll_interval` SHALL give the wait before the next device poll from the answer to a poll and the current interval: the interval on `authorization_pending`, the interval raised by 5 seconds on `slow_down`, saturating, and none on any other code, which ends the flow. It SHALL read no clock.
+
+#### Scenario: Server asks for a slower pace
+- GIVEN a caller polling every 5 seconds
+- WHEN a poll answers `slow_down`
+- THEN the next poll waits 10 seconds

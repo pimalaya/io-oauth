@@ -1,19 +1,27 @@
+//! Authorization code grant example (RFC 6749 section 4.1).
+//!
+//! Builds the authorization URL the user browses to, reads back the
+//! redirected URL the user pastes, checks its state, then exchanges the
+//! code for an access token with the std client.
+//!
+//! Inputs come from the environment or interactive prompts: CLIENT_ID,
+//! REDIRECT_URI, SCOPE, AUTHORIZATION_URI and TOKEN_URI.
+
 use std::{
     borrow::Cow,
     collections::BTreeMap,
     env,
-    io::{Read, Write, stdin, stdout},
-    net::TcpStream,
-    sync::Arc,
+    io::{Write, stdin, stdout},
 };
 
-use io_http::rfc9110::request::HttpRequest;
-use io_oauth::rfc6749::{
-    access_token_request::*, auth_request::Oauth20AuthRequestParams,
-    auth_response::Oauth20AuthParams, state::Oauth20State,
+use io_oauth::{
+    client::{Oauth20Client, Oauth20ClientStd},
+    rfc6749::{
+        access_token_request::*, auth_request::Oauth20AuthRequestParams,
+        auth_response::Oauth20AuthParams, state::Oauth20State,
+    },
 };
-use rustls::{ClientConfig, ClientConnection, StreamOwned};
-use rustls_platform_verifier::ConfigVerifierExt;
+use pimalaya_stream::net::NetHost;
 use secrecy::ExposeSecret;
 use url::Url;
 
@@ -45,11 +53,6 @@ fn main() {
         Err(_) => read_line("Token URL?").parse().unwrap(),
     };
 
-    let mut stream = connect(&token_uri);
-
-    // NOTE: step 1, authorization request: build the URL the user
-    // browses to
-
     let state = Oauth20State::default();
     let auth_uri = Oauth20AuthRequestParams {
         client_id: client_id.as_str().into(),
@@ -66,9 +69,6 @@ fn main() {
     println!("Navigate to the following URI: {auth_uri}");
     println!();
 
-    // NOTE: step 2, authorization response: extract the code and
-    // check the states
-
     let redirected_uri: Url = read_line("Redirected URI?").parse().unwrap();
     println!();
 
@@ -82,17 +82,7 @@ fn main() {
         panic!("states mismatch");
     }
 
-    // NOTE: step 3, access token request: send the request
-
-    let host = token_uri.host_str().unwrap();
-    let port = token_uri.port_or_known_default().unwrap();
-    let request = HttpRequest {
-        method: "POST".into(),
-        url: token_uri.clone(),
-        headers: Vec::new(),
-        body: Vec::new(),
-    }
-    .header("Host", format!("{host}:{port}"));
+    let mut client = Oauth20ClientStd::new(NetHost::default(), token_uri, client_id.as_str());
 
     let params = Oauth20AccessTokenRequestParams {
         code: response_params.code,
@@ -103,26 +93,7 @@ fn main() {
         resource: Vec::new(),
     };
 
-    let mut send = Oauth20AccessTokenRequest::new(request, params);
-    let mut buf = [0u8; 4096];
-    let mut arg: Option<&[u8]> = None;
-
-    let res = loop {
-        match send.resume(arg.take()) {
-            Oauth20AccessTokenRequestResult::Ok(res) => break res,
-            Oauth20AccessTokenRequestResult::WantsRead => {
-                let n = stream.read(&mut buf).unwrap();
-                arg = Some(&buf[..n]);
-            }
-            Oauth20AccessTokenRequestResult::WantsWrite(bytes) => stream.write_all(&bytes).unwrap(),
-            Oauth20AccessTokenRequestResult::Err(err) => panic!("send request error: {err}"),
-        }
-    };
-
-    // NOTE: step 4, access token response: extract the access token
-    // and the potential refresh token
-
-    match res {
+    match client.request_access_token(params).unwrap() {
         Ok(res) => {
             println!("access token: {:?}", res.access_token.expose_secret());
             println!();
@@ -146,23 +117,4 @@ fn read_line(prompt: &str) -> String {
     stdin().read_line(&mut line).unwrap();
 
     line.trim().to_owned()
-}
-
-trait StreamExt: Read + Write {}
-impl<T: Read + Write> StreamExt for T {}
-
-fn connect(url: &Url) -> Box<dyn StreamExt> {
-    let domain = url.domain().unwrap();
-
-    if url.scheme().eq_ignore_ascii_case("https") {
-        let config = ClientConfig::with_platform_verifier().unwrap();
-        let server_name = domain.to_string().try_into().unwrap();
-        let conn = ClientConnection::new(Arc::new(config), server_name).unwrap();
-        let tcp = TcpStream::connect((domain.to_string(), 443)).unwrap();
-        let tls = StreamOwned::new(conn, tcp);
-        Box::new(tls)
-    } else {
-        let tcp = TcpStream::connect((domain.to_string(), 80)).unwrap();
-        Box::new(tcp)
-    }
 }

@@ -7,24 +7,24 @@
 //!
 //! # Example
 //!
-//! ```rust,no_run
-//! use std::{
-//!     io::{Read, Write},
-//!     net::TcpStream,
-//! };
+//! The coroutine asks one [`HttpSend`] of its host, which the crate root
+//! shows answering it.
 //!
-//! use io_http::rfc9110::request::HttpRequest;
+//! ```rust
+//! use io_free::io::Io;
+//! use io_http::{
+//!     coroutine::{Http, HttpSendParams},
+//!     rfc9110::request::HttpRequest,
+//! };
 //! use io_oauth::rfc7591::register::*;
 //! use url::Url;
 //!
-//! let registration_url = Url::parse("https://example.com/register").unwrap();
 //! let request = HttpRequest {
 //!     method: "POST".into(),
-//!     url: registration_url.clone(),
+//!     url: Url::parse("https://example.com/register").unwrap(),
 //!     headers: Vec::new(),
 //!     body: Vec::new(),
-//! }
-//! .header("Host", registration_url.host_str().unwrap());
+//! };
 //!
 //! let params = Oauth20ClientRegisterParams {
 //!     client_name: Some("My App".into()),
@@ -33,42 +33,30 @@
 //!     ..Default::default()
 //! };
 //!
-//! let mut stream = TcpStream::connect("example.com:443").unwrap();
-//! let mut coroutine = Oauth20ClientRegister::new(request, &params).unwrap();
-//! let mut arg: Option<&[u8]> = None;
-//! let mut buf = [0u8; 4096];
-//!
-//! let response = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         Oauth20ClientRegisterResult::Ok(res) => break res,
-//!         Oauth20ClientRegisterResult::WantsRead => {
-//!             let n = stream.read(&mut buf).unwrap();
-//!             arg = Some(&buf[..n]);
-//!         }
-//!         Oauth20ClientRegisterResult::WantsWrite(bytes) => {
-//!             stream.write_all(&bytes).unwrap();
-//!         }
-//!         Oauth20ClientRegisterResult::Err(err) => panic!("{err}"),
-//!     }
-//! };
-//! # let _ = response;
+//! let send = HttpSendParams::new(request);
+//! let io = Io::<Http>::new();
+//! let coroutine = oauth20_client_register(io, send, &params);
+//! # drop(coroutine);
 //! ```
+//!
+//! [`HttpSend`]: io_http::coroutine::HttpSend
+
+use core::{fmt, future::Future};
 
 use alloc::{string::String, vec::Vec};
 
+use io_free::{io::Io, vocab::Yields};
 use io_http::{
-    coroutine::*,
-    rfc9110::{
-        request::HttpRequest,
-        send::{HttpSendOutput, HttpSendYield},
-    },
-    rfc9112::send::{Http11Send, Http11SendError},
+    coroutine::{HttpSend, HttpSendError, HttpSendParams},
+    rfc3986::redact::HttpUrlLog,
 };
 use log::{debug, trace};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
+
+use crate::send::{Oauth20SendError, oauth20_redirect_debug, oauth20_send, oauth20_send_body};
 
 /// The registration response: client information, or error params.
 ///
@@ -195,11 +183,14 @@ pub enum Oauth20ClientRegisterErrorCode {
 }
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum Oauth20ClientRegisterError {
+    /// The client metadata could not be serialized.
+    #[error("Serialize OAuth 2.0 client registration params: {0}")]
+    SerializeParams(#[source] serde_json::Error),
     /// The HTTP request could not be sent.
     #[error(transparent)]
-    SendHttpRegister(#[from] Http11SendError),
+    SendHttpRegister(#[from] HttpSendError),
     /// The HTTP response could not be parsed.
     #[error(transparent)]
     ParseHttpResponse(#[from] serde_json::Error),
@@ -207,7 +198,7 @@ pub enum Oauth20ClientRegisterError {
     #[error("Unexpected client registration status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {url}")]
+    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
@@ -216,127 +207,137 @@ pub enum Oauth20ClientRegisterError {
     },
 }
 
-/// Result returned by the coroutine's resume function.
-#[derive(Debug)]
-pub enum Oauth20ClientRegisterResult {
-    /// The coroutine has successfully terminated its execution.
-    Ok(Oauth20ClientRegisterResponse),
-    /// The coroutine wants the socket to be read into.
-    WantsRead,
-    /// The coroutine wants the given bytes to be written to the socket.
-    WantsWrite(Vec<u8>),
-    /// The coroutine encountered an error.
-    Err(Oauth20ClientRegisterError),
+impl fmt::Debug for Oauth20ClientRegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SerializeParams(inner) => f.debug_tuple("SerializeParams").field(inner).finish(),
+            Self::SendHttpRegister(inner) => {
+                f.debug_tuple("SendHttpRegister").field(inner).finish()
+            }
+            Self::ParseHttpResponse(inner) => {
+                f.debug_tuple("ParseHttpResponse").field(inner).finish()
+            }
+            Self::Status(inner) => f.debug_tuple("Status").field(inner).finish(),
+            Self::Redirect { url, code } => oauth20_redirect_debug(f, url, *code),
+        }
+    }
 }
 
-/// The I/O-free coroutine to register a client dynamically.
-///
-/// This coroutine sends the client metadata to the registration endpoint
-/// (advertised by the RFC 8414 server metadata) and receives either the issued
-/// client information or an error response. A public client registers with
-/// `token_endpoint_auth_method: none` and needs no secret nor any provider
-/// console.
-pub struct Oauth20ClientRegister {
-    send: Http11Send,
-}
-
-impl Oauth20ClientRegister {
-    /// Creates a new I/O-free coroutine to register a client.
-    pub fn new(
-        request: HttpRequest,
-        params: &Oauth20ClientRegisterParams,
-    ) -> Result<Self, serde_json::Error> {
-        debug!("prepare client registration request");
-        trace!("url: {}", request.url);
-
-        let request = request
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .body(serde_json::to_vec(params)?);
-
-        Ok(Self {
-            send: Http11Send::new(request),
-        })
+impl Oauth20SendError for Oauth20ClientRegisterError {
+    fn status(code: u16) -> Self {
+        Self::Status(code)
     }
 
-    /// Makes the coroutine progress.
-    pub fn resume(&mut self, arg: Option<&[u8]>) -> Oauth20ClientRegisterResult {
-        match self.send.resume(arg) {
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. }))
-                if response.status.is_success() =>
-            {
-                debug!("received client registration response");
-                trace!("status: {}", *response.status);
+    fn redirect(url: Url, code: u16) -> Self {
+        Self::Redirect { url, code }
+    }
+}
 
-                match Oauth20ClientInformation::try_from(response.body.as_slice()) {
-                    Ok(client) => Oauth20ClientRegisterResult::Ok(Ok(client)),
-                    Err(err) => Oauth20ClientRegisterResult::Err(err.into()),
-                }
-            }
-            HttpCoroutineState::Complete(Ok(HttpSendOutput { response, .. })) => {
-                debug!("received client registration error response");
-                trace!("status: {}", *response.status);
+/// Registers a client dynamically.
+///
+/// `send` carries the request to the registration endpoint (advertised by
+/// the RFC 8414 server metadata): the JSON body and its content type are
+/// set here. The coroutine completes with the issued client information or
+/// the error params of a rejected registration. A public client registers
+/// with `token_endpoint_auth_method: none` and needs no secret nor any
+/// provider console.
+///
+/// Refs: <https://datatracker.ietf.org/doc/html/rfc7591#section-3>
+pub fn oauth20_client_register<V: Yields<HttpSend>>(
+    io: Io<V>,
+    send: HttpSendParams,
+    params: &Oauth20ClientRegisterParams,
+) -> impl Future<Output = Result<Oauth20ClientRegisterResponse, Oauth20ClientRegisterError>> + use<V>
+{
+    debug!("prepare client registration request");
+    trace!("url: {}", HttpUrlLog(send.request.url.as_str()));
 
-                match Oauth20ClientRegisterErrorParams::try_from(response.body.as_slice()) {
-                    Ok(err) => Oauth20ClientRegisterResult::Ok(Err(err)),
-                    Err(_) => {
-                        let err = Oauth20ClientRegisterError::Status(*response.status);
-                        Oauth20ClientRegisterResult::Err(err)
-                    }
-                }
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRead) => {
-                Oauth20ClientRegisterResult::WantsRead
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsWrite(bytes)) => {
-                Oauth20ClientRegisterResult::WantsWrite(bytes)
-            }
-            HttpCoroutineState::Yielded(HttpSendYield::WantsRedirect { url, response, .. }) => {
-                Oauth20ClientRegisterResult::Err(Oauth20ClientRegisterError::Redirect {
-                    url,
-                    code: *response.status,
-                })
-            }
-            HttpCoroutineState::Complete(Err(err)) => Oauth20ClientRegisterResult::Err(err.into()),
+    let body = serde_json::to_vec(params);
+
+    async move {
+        let body = body.map_err(Oauth20ClientRegisterError::SerializeParams)?;
+        let mut send = oauth20_send_body(send, "application/json", body);
+        send.request = send.request.header("Accept", "application/json");
+
+        let sent = oauth20_send::<_, Oauth20ClientRegisterErrorParams, Oauth20ClientRegisterError>(
+            io,
+            send,
+            "client registration",
+        );
+
+        match sent.await? {
+            Ok(response) => Ok(Ok(Oauth20ClientInformation::try_from(
+                response.body.as_slice(),
+            )?)),
+            Err(params) => Ok(Err(params)),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::String, vec, vec::Vec};
+    use alloc::{string::String, vec};
 
-    use io_http::rfc9110::request::HttpRequest;
-    use url::Url;
-
-    use crate::rfc7591::register::*;
+    use crate::{
+        rfc7591::register::*,
+        script::{
+            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
+            secret_redirect,
+        },
+    };
 
     #[test]
     fn an_error_status_without_oauth_body_returns_its_status() {
-        let request = HttpRequest {
-            method: "POST".into(),
-            url: Url::parse("https://example.test/register").unwrap(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        };
-
+        let send = post("https://example.test/register");
         let params = Oauth20ClientRegisterParams::default();
-        let mut coroutine = Oauth20ClientRegister::new(request, &params).unwrap();
-        let response = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
-        let mut arg = None;
-
-        let result = loop {
-            match coroutine.resume(arg.take()) {
-                Oauth20ClientRegisterResult::WantsWrite(_) => {}
-                Oauth20ClientRegisterResult::WantsRead => arg = Some(response.as_slice()),
-                result => break result,
-            }
-        };
+        let coroutine = oauth20_client_register(IO, send, &params);
+        let (result, _) = script(coroutine, vec![Ok(response(503, &[], ""))]);
 
         assert!(matches!(
             result,
-            Oauth20ClientRegisterResult::Err(Oauth20ClientRegisterError::Status(503))
+            Err(Oauth20ClientRegisterError::Status(503))
         ));
+    }
+
+    #[test]
+    fn a_redirect_shows_no_secret() {
+        let (result, logs) = logged(|| {
+            let send = post(SECRET_URL);
+            let params = &Oauth20ClientRegisterParams::default();
+            let coroutine = oauth20_client_register(IO, send, params);
+            script(coroutine, secret_redirect()).0
+        });
+
+        let Err(err @ Oauth20ClientRegisterError::Redirect { .. }) = result else {
+            panic!("expected a redirect, got {result:?}");
+        };
+
+        assert_redirect_redacted(&err, &logs);
+    }
+
+    #[test]
+    fn params_are_posted_as_json() {
+        let send = post("https://example.test/register");
+        let params = Oauth20ClientRegisterParams {
+            client_name: Some(String::from("Cardamum")),
+            ..Default::default()
+        };
+
+        let coroutine = oauth20_client_register(IO, send, &params);
+        let created = r#"{"client_id":"abc"}"#;
+        let (result, sent) = script(coroutine, vec![Ok(response(201, &[], created))]);
+
+        let Ok(Ok(client)) = result else {
+            panic!("expected the client information, got {result:?}");
+        };
+
+        let request = &sent[0].request;
+        assert_eq!(client.client_id, "abc");
+        let json = String::from("application/json");
+        let content_type = (String::from("Content-Type"), json.clone());
+        assert!(request.headers.contains(&content_type));
+        assert!(request.headers.contains(&(String::from("Accept"), json)));
+        assert_eq!(request.body, br#"{"client_name":"Cardamum"}"#);
     }
 
     #[test]
