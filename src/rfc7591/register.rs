@@ -280,10 +280,7 @@ mod tests {
 
     use crate::{
         rfc7591::register::*,
-        script::{
-            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
-            secret_redirect,
-        },
+        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
     };
 
     #[test]
@@ -291,7 +288,7 @@ mod tests {
         let send = post("https://example.test/register");
         let params = Oauth20ClientRegisterParams::default();
         let coroutine = oauth20_client_register(IO, send, &params);
-        let (result, _) = script(coroutine, vec![Ok(response(503, &[], ""))]);
+        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
 
         assert!(matches!(
             result,
@@ -305,7 +302,7 @@ mod tests {
             let send = post(SECRET_URL);
             let params = &Oauth20ClientRegisterParams::default();
             let coroutine = oauth20_client_register(IO, send, params);
-            script(coroutine, secret_redirect()).0
+            script(coroutine, secret_redirect()).output
         });
 
         let Err(err @ Oauth20ClientRegisterError::Redirect { .. }) = result else {
@@ -325,13 +322,17 @@ mod tests {
 
         let coroutine = oauth20_client_register(IO, send, &params);
         let created = r#"{"client_id":"abc"}"#;
-        let (result, sent) = script(coroutine, vec![Ok(response(201, &[], created))]);
+        let run = script(
+            coroutine,
+            vec![crate::script::send(201, created.as_bytes())],
+        );
+        let result = &run.output;
 
         let Ok(Ok(client)) = result else {
             panic!("expected the client information, got {result:?}");
         };
 
-        let request = &sent[0].request;
+        let request = run.requests()[0];
         assert_eq!(client.client_id, "abc");
         let json = String::from("application/json");
         let content_type = (String::from("Content-Type"), json.clone());

@@ -205,8 +205,8 @@ mod tests {
     use alloc::{format, string::String, vec, vec::Vec};
 
     use io_http::{
-        coroutine::{HttpSendError, HttpSendParams},
-        rfc9110::request::HttpRequestError,
+        coroutine::{HttpOutput, HttpSendError},
+        rfc9110::request::{HttpRequest, HttpRequestError},
         rfc9112::send::Http11SendError,
     };
     use url::Url;
@@ -236,11 +236,20 @@ mod tests {
         body: &str,
     ) -> (
         Result<Oauth20AccessTokenResponse, Oauth20AccessTokenRequestError>,
-        Vec<HttpSendParams>,
+        Vec<HttpRequest>,
     ) {
         let send = post("https://example.test/token");
         let coroutine = oauth20_access_token_request(IO, send, params("code"));
-        script(coroutine, vec![Ok(response(status, headers, body))])
+        let run = script(
+            coroutine,
+            vec![HttpOutput::Send(Ok(response(
+                status,
+                headers,
+                body.as_bytes(),
+            )))],
+        );
+        let requests = run.requests().into_iter().cloned().collect();
+        (run.output, requests)
     }
 
     #[test]
@@ -330,7 +339,7 @@ mod tests {
             let send = post(SECRET_URL);
             let params = params("code");
             let coroutine = oauth20_access_token_request(IO, send, params);
-            script(coroutine, secret_redirect()).0
+            script(coroutine, secret_redirect()).output
         });
 
         let Err(err @ Oauth20AccessTokenRequestError::Redirect { .. }) = result else {
@@ -345,7 +354,7 @@ mod tests {
         let body = r#"{"access_token":"t"}"#;
         let (_, sent) = exchange(200, &[], body);
 
-        let request = &sent[0].request;
+        let request = &sent[0];
         let content_type = ("Content-Type".into(), OAUTH20_FORM.into());
         assert_eq!(request.method, "POST");
         assert!(request.headers.contains(&content_type));
@@ -379,10 +388,10 @@ mod tests {
     fn debug_hides_the_request_body() {
         let send = post("https://example.test/token");
         let coroutine = oauth20_access_token_request(IO, send, params("s3cr3t-code"));
-        let reply = Ok(response(400, &[], r#"{"error":"invalid_grant"}"#));
-        let (_, sent) = script(coroutine, vec![reply]);
+        let reply = crate::script::send(400, br#"{"error":"invalid_grant"}"#);
+        let run = script(coroutine, vec![reply]);
 
-        let debug = format!("{:?}", sent[0]);
+        let debug = format!("{:?}", run.requests()[0]);
         assert!(!debug.contains("s3cr3t-code"), "{debug}");
     }
 

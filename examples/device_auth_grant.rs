@@ -51,7 +51,7 @@ fn main() {
     };
 
     let device = match client
-        .request_device_auth(&device_auth_uri, params)
+        .device_auth_request(&device_auth_uri, params)
         .unwrap()
     {
         Ok(device) => device,
@@ -68,7 +68,7 @@ fn main() {
     }
     println!();
 
-    match client.await_device_access_token(&device).unwrap() {
+    match client.device_access_token_await(&device).unwrap() {
         Ok(res) => {
             println!("access token: {:?}", res.access_token.expose_secret());
             println!();

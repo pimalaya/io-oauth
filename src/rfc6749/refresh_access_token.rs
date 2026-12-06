@@ -201,10 +201,7 @@ mod tests {
 
     use crate::{
         rfc6749::refresh_access_token::*,
-        script::{
-            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
-            secret_redirect,
-        },
+        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
     };
 
     #[test]
@@ -212,7 +209,7 @@ mod tests {
         let send = post("https://example.test/token");
         let params = Oauth20AccessTokenRefreshParams::new("client", "token");
         let coroutine = oauth20_access_token_refresh(IO, send, params);
-        let (result, _) = script(coroutine, vec![Ok(response(503, &[], ""))]);
+        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
 
         assert!(matches!(
             result,
@@ -226,7 +223,7 @@ mod tests {
             let send = post(SECRET_URL);
             let params = Oauth20AccessTokenRefreshParams::new("client", "token");
             let coroutine = oauth20_access_token_refresh(IO, send, params);
-            script(coroutine, secret_redirect()).0
+            script(coroutine, secret_redirect()).output
         });
 
         let Err(err @ Oauth20AccessTokenRefreshError::Redirect { .. }) = result else {

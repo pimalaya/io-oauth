@@ -4,8 +4,8 @@ OAuth client library for Rust
 
 This library is composed of 2 feature-gated layers:
 
-- Low-level **I/O-free** coroutines (`client`, enabled by default): no_std-compatible `async fn`s on [io-free](https://github.com/pimalaya/io-free) containing the whole OAuth logic, each asking one HTTP exchange of its host through [io-http](https://github.com/pimalaya/io-http), run by any host, blocking or async
-- High-level **std client** (`std`, enabled by default): a blocking client opening its connections for you, on io-http's layer over pimalaya-stream; the TLS provider (`rustls-ring`, `rustls-aws` or `native-tls`) is the one your application enables on pimalaya-stream
+- Low-level **I/O-free** coroutines (`client`, enabled by default): no_std-compatible `async fn`s on [io-free](https://github.com/pimalaya/io-free) containing the whole OAuth logic, each asking one HTTP exchange of its host through [io-http](https://github.com/pimalaya/io-http), run by any host, blocking or async, plus the `Oauth20Client` and `Oauth20ClientAsync` traits running every exchange on a host of your own
+- High-level **std client** (`std`, enabled by default): a blocking client opening its connections for you, on io-http's `HttpClientStd` over pimalaya-stream; the TLS provider (`rustls-ring`, `rustls-aws` or `native-tls`) is the one your application enables on pimalaya-stream
 
 ## Table of contents
 
@@ -28,7 +28,7 @@ This library is composed of 2 feature-gated layers:
 - **JWT bearer assertions**: headless sign-in with a signed JWT (requires `jwt-bearer` feature).
 - **Token refresh**: trade a refresh token for a fresh access token.
 - **Dynamic client registration**: register a public client on the fly, no provider console needed.
-- **Std client**: standard blocking client, plus the `Oauth20Client` and `Oauth20ClientAsync` traits running every exchange on a host of your own.
+- **Std client**: standard blocking client; the `Oauth20Client` and `Oauth20ClientAsync` traits run every exchange on a host of your own, with no std.
 
 > [!TIP]
 > I/O OAuth is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate the client layers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-oauth/latest/features).

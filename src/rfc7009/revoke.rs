@@ -255,10 +255,7 @@ mod tests {
 
     use crate::{
         rfc7009::revoke::*,
-        script::{
-            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
-            secret_redirect,
-        },
+        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
     };
 
     fn revoke(
@@ -268,7 +265,11 @@ mod tests {
         let send = post("https://example.test/revoke");
         let params = Oauth20TokenRevokeParams::new("client", "token");
         let coroutine = oauth20_token_revoke(IO, send, params);
-        script(coroutine, vec![Ok(response(status, &[], body))]).0
+        script(
+            coroutine,
+            vec![crate::script::send(status, body.as_bytes())],
+        )
+        .output
     }
 
     #[test]
@@ -310,7 +311,7 @@ mod tests {
             let send = post(SECRET_URL);
             let params = Oauth20TokenRevokeParams::new("client", "token");
             let coroutine = oauth20_token_revoke(IO, send, params);
-            script(coroutine, secret_redirect()).0
+            script(coroutine, secret_redirect()).output
         });
 
         let Err(err @ Oauth20TokenRevokeError::Redirect { .. }) = result else {

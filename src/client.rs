@@ -2,12 +2,12 @@
 //!
 //! Two traits and one implementation of them. [`Oauth20Client`] and
 //! [`Oauth20ClientAsync`] carry the exchange surface of a client talking
-//! to one authorization server: implement [`run`], which pumps a
-//! coroutine over io-http's [`Http`] vocabulary against your transport,
-//! and [`token_endpoint`], and inherit every exchange.
-//! [`Oauth20ClientStd`] is the opinionated blocking implementation: io-http's
-//! [`HttpLayer`] answering the coroutines over pimalaya-stream's
-//! [`NetHost`], one connection per origin.
+//! to one authorization server (`client` feature, no std): implement
+//! [`run`], which pumps a coroutine over io-http's [`Http`] vocabulary
+//! against your transport, and [`token_endpoint`], and inherit every
+//! exchange. [`Oauth20ClientStd`] (`std` feature) is the opinionated
+//! blocking implementation: io-http's [`HttpClientStd`], an `HttpLayer`
+//! keeping one connection per origin over pimalaya-stream's `NetHost`.
 //!
 //! The client spans the RFC modules (token operations, device grant, JWT
 //! bearer exchanges, dynamic client registration), hence its home at the
@@ -15,8 +15,8 @@
 //! unified behind a version-agnostic wrapper only once one exists.
 //!
 //! The clock, the sleep between device polls and the local listener
-//! waiting for the authorization redirect live here only: the coroutines
-//! read no clock, sleep never and listen on nothing.
+//! waiting for the authorization redirect live in the std client only: the
+//! coroutines read no clock, sleep never and listen on nothing.
 //!
 //! The crate picks no TLS provider: the application enables one on
 //! pimalaya-stream (`rustls-ring`, `rustls-aws` or `native-tls`), and
@@ -25,23 +25,19 @@
 //!
 //! [`run`]: Oauth20Client::run
 //! [`token_endpoint`]: Oauth20Client::token_endpoint
+//! [`HttpClientStd`]: io_http::client::HttpClientStd
 
-use core::{
-    future::Future,
-    pin::{Pin, pin},
-    str,
-    time::Duration,
-};
+use core::{error::Error, future::Future};
+#[cfg(feature = "std")]
+use core::{fmt, str, time::Duration};
 
-use alloc::{
-    boxed::Box,
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{boxed::Box, string::String, vec::Vec};
+#[cfg(feature = "std")]
+use alloc::{format, string::ToString};
 
-#[cfg(feature = "jwt-bearer")]
+#[cfg(all(feature = "std", feature = "jwt-bearer"))]
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(feature = "std")]
 use std::{
     io::{self, Read, Write},
     net::{Shutdown, TcpListener},
@@ -49,32 +45,36 @@ use std::{
     time::Instant,
 };
 
-use io_free::{
-    buffer::{ReadBuffer, ReadBuffers},
-    io::Io,
-    net::{Net, NetYield},
-    pump::{Pump, PumpState},
+use io_free::io::Io;
+#[cfg(feature = "std")]
+use io_http::{
+    client::{HttpClient, HttpClientError, HttpClientStd},
+    rfc3986::redact::HttpUrlLog,
+    rfc7617::basic::HttpAuthBasic,
 };
 use io_http::{
-    coroutine::{Http, HttpSendError, HttpSendParams},
-    layer::HttpLayer,
-    rfc7617::basic::HttpAuthBasic,
+    coroutine::{Http, HttpSendError, HttpSendParams, http_send_error},
     rfc9110::request::HttpRequest,
-    rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN,
 };
+#[cfg(feature = "std")]
 use pimalaya_stream::net::NetHost;
+#[cfg(feature = "std")]
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
-use url::{Url, form_urlencoded::byte_serialize};
+use url::Url;
+#[cfg(feature = "std")]
+use url::form_urlencoded::byte_serialize;
 
+#[cfg(feature = "std")]
+use crate::rfc6749::state::Oauth20State;
 #[cfg(feature = "jwt-bearer")]
-use crate::rfc7523::assertion::{
-    Oauth20JwtBearerClaims, Oauth20JwtBearerKey, Oauth20JwtBearerSignError,
-};
+use crate::rfc7523::assertion::Oauth20JwtBearerSignError;
+#[cfg(all(feature = "std", feature = "jwt-bearer"))]
+use crate::rfc7523::assertion::{Oauth20JwtBearerClaims, Oauth20JwtBearerKey};
 use crate::{
     rfc6749::{
         access_token_request::*, client_credentials::*, issue_access_token::*,
-        refresh_access_token::*, state::Oauth20State,
+        refresh_access_token::*,
     },
     rfc7009::revoke::*,
     rfc7523::{auth_grant::*, client_auth::*},
@@ -85,28 +85,17 @@ use crate::{
 /// The vocabulary token every client exchange runs with.
 pub const IO: Io<Http> = Io::new();
 
-/// How long a read of [`Oauth20ClientStd`] waits for the server, by
-/// default: 60 s.
-pub const OAUTH20_READ_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The network vocabulary token the layer of [`Oauth20ClientStd`] runs
-/// with.
-const NET: Io<Net> = Io::new();
-
-/// The capacity the read buffers of [`Oauth20ClientStd`] start with.
-const READ_BUFFER_SIZE: usize = 16 * 1024;
-
-/// The most a read buffer of [`Oauth20ClientStd`] grows to: past the
-/// largest response head, so that a head too long fails in its exchange.
-const READ_BUFFER_LIMIT: usize = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
-
+#[cfg(feature = "std")]
 const REDIRECT_LINE_MAX: usize = 8 * 1024;
+#[cfg(feature = "std")]
 const REDIRECT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Errors returned by the client surfaces.
 #[derive(Debug, Error)]
 pub enum Oauth20ClientError {
     /// The redirect listener failed.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     #[error(transparent)]
     Io(#[from] io::Error),
     /// The authorization code exchange failed.
@@ -160,7 +149,51 @@ pub enum Oauth20ClientError {
     /// failures outside any coroutine, such as a JNI upcall or a
     /// runtime-specific socket error.
     #[error(transparent)]
-    Transport(Box<dyn core::error::Error + Send + Sync>),
+    Transport(Box<dyn Error + Send + Sync>),
+}
+
+impl Oauth20ClientError {
+    /// The [`HttpSendError`] of the exchange that failed, if any, a
+    /// refusal apart (io-http's [`http_send_error`]): the connection could
+    /// not be opened, was lost once the exchange started, or the response
+    /// could not be read. A caller tells a network failure, worth a retry
+    /// later, from a refusal of the authorization server.
+    ///
+    /// `None` for a failure of OAuth's own: an error status, an OAuth
+    /// error body, a redirect, a response that does not parse, an expired
+    /// device code.
+    ///
+    /// The send variant of each exchange error is transparent, so its
+    /// [`HttpSendError`] is handed to the walk rather than found in the
+    /// source chain, which skips it.
+    pub fn http_send_error(&self) -> Option<&HttpSendError> {
+        use Oauth20AccessTokenRefreshError::SendHttpRefresh;
+        use Oauth20AccessTokenRequestError::SendHttpRequest as AccessTokenSend;
+        use Oauth20ClientCredentialsRequestError::SendHttpRequest as ClientCredentialsSend;
+        use Oauth20ClientRegisterError::SendHttpRegister;
+        use Oauth20DeviceAccessTokenRequestError::SendHttpRequest as DeviceTokenSend;
+        use Oauth20DeviceAuthRequestError::SendHttpRequest as DeviceAuthSend;
+        use Oauth20JwtBearerClientCredentialsRequestError::SendHttpRequest as JwtClientSend;
+        use Oauth20JwtBearerGrantRequestError::SendHttpRequest as JwtGrantSend;
+        use Oauth20TokenRevokeError::SendHttpRevoke;
+
+        let err = match self {
+            Self::AccessTokenRequest(AccessTokenSend(err))
+            | Self::AccessTokenRefresh(SendHttpRefresh(err))
+            | Self::ClientCredentialsRequest(ClientCredentialsSend(err))
+            | Self::DeviceAuthRequest(DeviceAuthSend(err))
+            | Self::DeviceAccessTokenRequest(DeviceTokenSend(err))
+            | Self::JwtBearerGrantRequest(JwtGrantSend(err))
+            | Self::JwtBearerClientCredentialsRequest(JwtClientSend(err))
+            | Self::TokenRevoke(SendHttpRevoke(err))
+            | Self::ClientRegister(SendHttpRegister(err))
+            | Self::HttpSend(err) => err,
+            Self::Transport(err) => return http_send_error(err.as_ref()),
+            _ => return None,
+        };
+
+        http_send_error(err)
+    }
 }
 
 /// The `POST` an exchange sends to `endpoint`, with the default profile and
@@ -213,37 +246,52 @@ macro_rules! oauth20_client_commands {
         /// Blocking OAuth 2.0 exchange surface: implement [`run`] and
         /// [`token_endpoint`], and inherit every exchange.
         ///
-        /// [`Oauth20ClientStd`] implements it over pimalaya-stream's
-        /// `NetHost`; a caller whose transport is its own (an application
-        /// host, a platform HTTP stack, an in-memory test double)
-        /// implements the same methods, answering [`HttpSend`], and gets
-        /// the rest.
+        /// [`Oauth20ClientStd`] (`std` feature) implements it over
+        /// io-http's `HttpClientStd`; a caller whose transport is its own
+        /// (an application host, a platform HTTP stack, an in-memory test
+        /// double) implements the same methods, answering [`HttpSend`], and
+        /// gets the rest.
         ///
         /// Each exchange posts to its endpoint the request [`post`] gives,
         /// with no client authentication by default: a confidential client
-        /// overrides it to add its credentials. [`register_client`] alone
+        /// overrides it to add its credentials. [`client_register`] alone
         /// posts [`oauth20_post`] whatever [`post`] adds, registration
         /// taking no client authentication.
-        ///
-        /// A host answering [`HttpSend`] must return a 3xx response as
-        /// it came, never follow it: the exchange reads it as a redirect
-        /// error. A platform stack following redirects by default would
-        /// resend the code, the PKCE verifier, the refresh token, the
-        /// client secret or the assertion to another origin; turn that
-        /// off.
         ///
         /// [`run`] takes any future, as io-free pumps them: a coroutine of
         /// another vocabulary, or a future that is no coroutine at all,
         /// compiles and panics at its first resume. The exchanges below run
         /// over [`Http`].
         ///
+        /// The host stamps the network profile: an exchange asks with the
+        /// default [`NetProfile`], and a host serving several backends sets
+        /// the profile of the one whose coroutine it runs on each request
+        /// before answering it ([`HttpYield::set_profile`]).
+        ///
+        /// The coroutines read with no deadline of their own: [`run`]
+        /// bounds each read, as [`Oauth20ClientStd`] does with the
+        /// `read_timeout` of its `HttpClientStd`, or a server gone silent
+        /// blocks the run for ever.
+        ///
+        /// A host hands a 3xx response back unchanged and never follows it
+        /// itself: the exchange reads it as a redirect error. A platform
+        /// stack following redirects by default would resend the code, the
+        /// PKCE verifier, the refresh token, the client secret or the
+        /// assertion to another origin; turn that off. A coroutine for
+        /// which a redirect belongs to the protocol asks
+        /// [`HttpRedirectDecide`] before following one, which the host
+        /// answers to decide; no exchange below asks it.
+        ///
         /// The trait is not dyn-compatible, because [`run`] is generic.
         ///
         /// [`run`]: Self::run
         /// [`token_endpoint`]: Self::token_endpoint
         /// [`post`]: Self::post
-        /// [`register_client`]: Self::register_client
+        /// [`client_register`]: Self::client_register
         /// [`HttpSend`]: io_http::coroutine::HttpSend
+        /// [`HttpRedirectDecide`]: io_http::coroutine::HttpRedirectDecide
+        /// [`HttpYield::set_profile`]: io_http::coroutine::HttpYield::set_profile
+        /// [`NetProfile`]: io_free::net::NetProfile
         pub trait Oauth20Client {
             /// Runs a coroutine over [`Http`] to completion, answering its
             /// requests against the transport.
@@ -255,7 +303,7 @@ macro_rules! oauth20_client_commands {
             /// The token endpoint of the authorization server.
             fn token_endpoint(&self) -> &Url;
 
-            /// The request every exchange but `register_client` posts to
+            /// The request every exchange but `client_register` posts to
             /// `endpoint`: [`oauth20_post`] by default.
             fn post(&self, endpoint: &Url) -> HttpSendParams {
                 oauth20_post(endpoint)
@@ -286,14 +334,15 @@ macro_rules! oauth20_client_commands {
         /// a blocking call returns a value, and requiring `Send` there
         /// would exclude a client built on a thread-affine handle.
         ///
-        /// What [`Oauth20Client`] says of [`post`] and of redirects holds
-        /// here: a host answering [`HttpSend`] must return a 3xx response
-        /// as it came, never follow it, lest the secrets an exchange posts
-        /// reach another origin.
+        /// What [`Oauth20Client`] says of [`post`], of the profile, of the
+        /// read deadline and of redirects holds here: a host stamps the
+        /// profile ([`HttpYield::set_profile`]), bounds each read, and
+        /// hands a 3xx response back unchanged, never following it, lest
+        /// the secrets an exchange posts reach another origin.
         ///
         /// [`run`]: Self::run
         /// [`post`]: Self::post
-        /// [`HttpSend`]: io_http::coroutine::HttpSend
+        /// [`HttpYield::set_profile`]: io_http::coroutine::HttpYield::set_profile
         pub trait Oauth20ClientAsync: Send {
             /// Runs a coroutine over [`Http`] to completion, answering its
             /// requests against the transport.
@@ -310,7 +359,7 @@ macro_rules! oauth20_client_commands {
             /// The token endpoint of the authorization server.
             fn token_endpoint(&self) -> &Url;
 
-            /// The request every exchange but `register_client` posts to
+            /// The request every exchange but `client_register` posts to
             /// `endpoint`: [`oauth20_post`] by default.
             fn post(&self, endpoint: &Url) -> HttpSendParams {
                 oauth20_post(endpoint)
@@ -338,7 +387,7 @@ oauth20_client_commands! {
 
     /// Exchanges an authorization code for an access token at the token
     /// endpoint.
-    fn request_access_token(
+    fn access_token_request(
         params: Oauth20AccessTokenRequestParams<'_>,
     ) -> Oauth20AccessTokenResponse {
         post token => oauth20_access_token_request(IO, send, params)
@@ -346,7 +395,7 @@ oauth20_client_commands! {
 
     /// Refreshes an access token using a refresh token, at the token
     /// endpoint.
-    fn refresh_access_token(
+    fn access_token_refresh(
         params: Oauth20AccessTokenRefreshParams<'_>,
     ) -> Oauth20AccessTokenResponse {
         post token => oauth20_access_token_refresh(IO, send, params)
@@ -361,7 +410,7 @@ oauth20_client_commands! {
     /// on expiry.
     ///
     /// [`post`]: Self::post
-    fn request_client_credentials(
+    fn client_credentials_request(
         params: Oauth20ClientCredentialsRequestParams<'_>,
     ) -> Oauth20AccessTokenResponse {
         post token => oauth20_client_credentials_request(IO, send, params)
@@ -374,7 +423,7 @@ oauth20_client_commands! {
     /// involved. Sign it with [`crate::rfc7523::assertion`]. No refresh
     /// token is issued; the caller signs a fresh assertion and repeats the
     /// request on expiry.
-    fn request_jwt_bearer_grant(
+    fn jwt_bearer_grant_request(
         params: Oauth20JwtBearerGrantRequestParams<'_>,
     ) -> Oauth20AccessTokenResponse {
         post token => oauth20_jwt_bearer_grant_request(IO, send, params)
@@ -390,7 +439,7 @@ oauth20_client_commands! {
     /// request on expiry.
     ///
     /// [`post`]: Self::post
-    fn request_jwt_bearer_client_credentials(
+    fn jwt_bearer_client_credentials_request(
         params: Oauth20JwtBearerClientCredentialsRequestParams<'_>,
     ) -> Oauth20AccessTokenResponse {
         post token => oauth20_jwt_bearer_client_credentials_request(IO, send, params)
@@ -398,7 +447,7 @@ oauth20_client_commands! {
 
     /// Requests a device and user code pair from the device authorization
     /// `endpoint`.
-    fn request_device_auth(
+    fn device_auth_request(
         endpoint: &Url,
         params: Oauth20DeviceAuthRequestParams<'_>,
     ) -> Oauth20DeviceAuthResponse {
@@ -411,7 +460,7 @@ oauth20_client_commands! {
     /// carrying the `authorization_pending` (or `slow_down`) code;
     /// [`Oauth20AccessTokenErrorParams::device_poll_interval`] tells how
     /// long to wait before the next poll.
-    fn request_device_access_token(
+    fn device_access_token_request(
         params: Oauth20DeviceAccessTokenRequestParams<'_>,
     ) -> Oauth20AccessTokenResponse {
         post token => oauth20_device_access_token_request(IO, send, params)
@@ -433,7 +482,7 @@ oauth20_client_commands! {
     /// [`post`]: Self::post
     /// [`run`]: Self::run
     /// [`HttpSend`]: io_http::coroutine::HttpSend
-    fn register_client(
+    fn client_register(
         endpoint: &Url,
         params: &Oauth20ClientRegisterParams,
     ) -> Oauth20ClientRegisterResponse {
@@ -444,7 +493,7 @@ oauth20_client_commands! {
     ///
     /// Returns the server's response: done, or the params of a rejected
     /// revocation.
-    fn revoke_token(
+    fn token_revoke(
         endpoint: &Url,
         params: Oauth20TokenRevokeParams,
     ) -> Oauth20TokenRevokeResponse {
@@ -452,31 +501,17 @@ oauth20_client_commands! {
     }
 }
 
-/// Std-blocking OAuth 2.0 client of one authorization server:
-/// pimalaya-stream's [`NetHost`], io-http's [`HttpLayer`] keeping one
-/// connection per origin on it, the read buffers of those connections, and
-/// the client's own identity.
+/// Std-blocking OAuth 2.0 client of one authorization server: io-http's
+/// [`HttpClientStd`], keeping one connection per origin over
+/// pimalaya-stream's [`NetHost`], and the client's own identity.
 ///
 /// Connections open as the exchanges need them, plain TCP for `http://`
 /// and TLS for `https://`, with the TLS and the proxy of the host's
 /// default profile.
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub struct Oauth20ClientStd {
-    host: NetHost,
-    buffers: ReadBuffers,
-    layer: HttpLayer,
-    /// How long a read waits for the server when the exchange asked no
-    /// deadline of its own, `None` waiting for ever.
-    ///
-    /// Defaults to [`OAUTH20_READ_TIMEOUT`]: a server gone silent fails
-    /// the exchange as lost rather than blocking it.
-    ///
-    /// It bounds the connect too, through a proxy or not, the TLS
-    /// handshake and each write to a server not reading: each exchange
-    /// sets it as the connect and write timeouts of the host
-    /// ([`NetHost::set_connect_timeout`], [`NetHost::set_write_timeout`]),
-    /// replacing those the host held. Only the name resolution waits for
-    /// ever.
-    pub read_timeout: Option<Duration>,
+    http: HttpClientStd,
     /// The token endpoint the client issues requests against.
     pub token_endpoint: Url,
     /// The client identifier.
@@ -492,14 +527,19 @@ pub struct Oauth20ClientStd {
     pub client_secret: Option<SecretString>,
 }
 
+#[cfg(feature = "std")]
 impl Oauth20Client for Oauth20ClientStd {
     fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, Oauth20ClientError>
     where
         F: Future<Output = Result<T, E>>,
         Oauth20ClientError: From<E>,
     {
-        let coroutine = pin!(coroutine);
-        Ok(self.pump(coroutine)?)
+        let coroutine = async { Ok::<_, HttpClientError>(coroutine.await) };
+
+        match self.http.run(coroutine) {
+            Ok(output) => Ok(output?),
+            Err(err) => Err(Oauth20ClientError::Transport(Box::new(err))),
+        }
     }
 
     fn token_endpoint(&self) -> &Url {
@@ -524,25 +564,27 @@ impl Oauth20Client for Oauth20ClientStd {
     }
 }
 
+#[cfg(feature = "std")]
 impl Oauth20ClientStd {
     /// Builds a client of the authorization server whose token endpoint is
     /// `token_endpoint`, opening its connections on `host`.
+    ///
+    /// Its HTTP client is io-http's `HttpClientStd::new(host)`: it offers
+    /// `http/1.1` through ALPN and waits `HTTP_READ_TIMEOUT` (60 s) for a
+    /// read, both tuned through [`Self::http`].
     pub fn new(host: NetHost, token_endpoint: Url, client_id: impl Into<String>) -> Self {
         Self {
-            host,
-            buffers: ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT),
-            layer: HttpLayer::default(),
-            read_timeout: Some(OAUTH20_READ_TIMEOUT),
+            http: HttpClientStd::new(host),
             token_endpoint,
             client_id: client_id.into(),
             client_secret: None,
         }
     }
 
-    /// The layer answering the exchanges: its ALPN protocols and head
-    /// limit are the client's.
-    pub fn layer(&mut self) -> &mut HttpLayer {
-        &mut self.layer
+    /// The HTTP client answering the exchanges: its layer (ALPN, head
+    /// limit) and its `read_timeout` are the OAuth client's.
+    pub fn http(&mut self) -> &mut HttpClientStd {
+        &mut self.http
     }
 
     /// Signs a JWT bearer assertion, defaulting the claims the
@@ -554,7 +596,7 @@ impl Oauth20ClientStd {
     /// explicit path stays available by setting them all (or by
     /// calling [`Oauth20JwtBearerKey::sign`] directly).
     #[cfg(feature = "jwt-bearer")]
-    pub fn sign_jwt_bearer_assertion(
+    pub fn jwt_bearer_assertion_sign(
         &self,
         key: &Oauth20JwtBearerKey,
         mut claims: Oauth20JwtBearerClaims<'_>,
@@ -586,12 +628,13 @@ impl Oauth20ClientStd {
     /// by 5 s on `slow_down`, see
     /// [`Oauth20AccessTokenErrorParams::device_poll_interval`]), opens a
     /// fresh connection for each attempt since servers rarely keep the
-    /// socket alive, and gives up with
-    /// [`Oauth20ClientError::DeviceCodeExpired`] past the code lifetime.
-    /// Both come bounded from [`Oauth20DeviceAuthSuccessParams::lifetime`]
-    /// and [`Oauth20DeviceAuthSuccessParams::poll_interval`], and no sleep
+    /// socket alive (`HttpClientStd::close_connections`), and gives up
+    /// with [`Oauth20ClientError::DeviceCodeExpired`] past the code
+    /// lifetime. Both come bounded from
+    /// [`Oauth20DeviceAuthSuccessParams::lifetime`] and
+    /// [`Oauth20DeviceAuthSuccessParams::poll_interval`], and no sleep
     /// outlasts the lifetime.
-    pub fn await_device_access_token(
+    pub fn device_access_token_await(
         &mut self,
         device: &Oauth20DeviceAuthSuccessParams,
     ) -> Result<Oauth20AccessTokenResponse, Oauth20ClientError> {
@@ -607,14 +650,14 @@ impl Oauth20ClientStd {
                 return Err(Oauth20ClientError::DeviceCodeExpired);
             }
 
-            self.close_connections();
+            self.http.close_connections();
 
             let params = Oauth20DeviceAccessTokenRequestParams {
                 client_id: self.client_id.clone().into(),
                 device_code: device.device_code.clone(),
             };
 
-            match self.request_device_access_token(params)? {
+            match self.device_access_token_request(params)? {
                 Ok(success) => return Ok(Ok(success)),
                 Err(err) => match err.device_poll_interval(interval) {
                     Some(next) => interval = next,
@@ -623,80 +666,20 @@ impl Oauth20ClientStd {
             }
         }
     }
-
-    /// Closes every connection the layer holds, so that the next exchange
-    /// opens a fresh one.
-    ///
-    /// A failing close leaves nothing to recover: the connection is gone
-    /// either way.
-    fn close_connections(&mut self) {
-        let Self {
-            host,
-            buffers,
-            layer,
-            read_timeout,
-            ..
-        } = self;
-
-        let close = pin!(layer.close(NET));
-        let _ = net(host, buffers, *read_timeout, close);
-    }
-
-    /// Runs a coroutine over [`Http`] to completion, each request answered
-    /// by the layer over the host.
-    ///
-    /// The coroutine comes behind a trait object, so this loop compiles
-    /// once per output type, not once per exchange.
-    fn pump<O>(&mut self, coroutine: Pin<&mut dyn Future<Output = O>>) -> O {
-        let Self {
-            host,
-            buffers,
-            layer,
-            read_timeout,
-            ..
-        } = self;
-
-        let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
-
-        loop {
-            match pump.resume() {
-                PumpState::Yielded { request, answer } => {
-                    let reply = pin!(layer.answer(NET, request));
-                    answer.reply(net(host, buffers, *read_timeout, reply));
-                }
-                PumpState::Complete(output) => break output,
-            }
-        }
-    }
 }
 
-/// Runs a coroutine over the network requests to completion, each answered
-/// by `host`, a read asking no deadline waiting `read_timeout`, and every
-/// connect, handshake and write waiting it at most as the host's connect
-/// and write timeouts.
-fn net<O>(
-    host: &mut NetHost,
-    buffers: &mut ReadBuffers,
-    read_timeout: Option<Duration>,
-    coroutine: Pin<&mut dyn Future<Output = O>>,
-) -> O {
-    host.set_connect_timeout(read_timeout);
-    host.set_write_timeout(read_timeout);
-
-    let mut pump = Pump::<Net, _, _>::new(coroutine, buffers);
-
-    loop {
-        match pump.resume() {
-            PumpState::Yielded {
-                request: NetYield::Read((handle, timeout)),
-                answer,
-            } => {
-                let ask = NetYield::Read((handle, timeout.or(read_timeout)));
-                host.answer(ask, answer);
-            }
-            PumpState::Yielded { request, answer } => host.answer(request, answer),
-            PumpState::Complete(output) => break output,
-        }
+#[cfg(feature = "std")]
+impl fmt::Debug for Oauth20ClientStd {
+    /// Shows the HTTP client as io-http shows it (its host and buffers
+    /// hidden), the token endpoint redacted as [`HttpUrlLog`] does, the
+    /// client id, and the client secret redacted.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Oauth20ClientStd")
+            .field("http", &self.http)
+            .field("token_endpoint", &HttpUrlLog(self.token_endpoint.as_str()))
+            .field("client_id", &self.client_id)
+            .field("client_secret", &self.client_secret)
+            .finish()
     }
 }
 
@@ -706,8 +689,10 @@ fn net<O>(
 /// Single-shot: the listener closes once one redirect is handled, answering a
 /// `200 OK` placeholder. The PKCE verifier and original state are the caller's
 /// to track and to validate. Connections are filtered as in
-/// [`await_redirect_on`].
-pub fn await_redirect(
+/// [`oauth20_redirect_await_on`].
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub fn oauth20_redirect_await(
     redirect_uri: &Url,
     expected_state: Option<&Oauth20State>,
 ) -> Result<Url, Oauth20ClientError> {
@@ -719,7 +704,7 @@ pub fn await_redirect(
         .ok_or_else(|| Oauth20ClientError::UrlMissingPort(redirect_uri.to_string()))?;
 
     let listener = TcpListener::bind((host, port))?;
-    await_redirect_on(&listener, redirect_uri, expected_state)
+    oauth20_redirect_await_on(&listener, redirect_uri, expected_state)
 }
 
 /// Waits on `listener` for the authorization redirect sent to
@@ -727,13 +712,15 @@ pub fn await_redirect(
 ///
 /// The caller binds the listener, typically before handing out the
 /// authorization URL, so no other process can take the port in between.
-/// Single-shot, as [`await_redirect`].
+/// Single-shot, as [`oauth20_redirect_await`].
 ///
 /// Only a `GET` to the path of `redirect_uri` carrying a `code` or an `error`
 /// ends the wait, and only when it echoes `expected_state` if one is given.
 /// Any other connection is dropped: it has 5 seconds to send a request line
 /// of at most 8 KiB, and is answered `404 Not Found`.
-pub fn await_redirect_on(
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub fn oauth20_redirect_await_on(
     listener: &TcpListener,
     redirect_uri: &Url,
     expected_state: Option<&Oauth20State>,
@@ -820,13 +807,14 @@ pub fn await_redirect_on(
 
 /// Form-urlencodes `bytes`, the RFC 3986 unreserved characters kept literal:
 /// a server comparing the raw credentials only knows a literal `~`.
+#[cfg(feature = "std")]
 fn form_urlencode(bytes: &[u8]) -> String {
     byte_serialize(bytes)
         .map(|part| if part == "%7E" { "~" } else { part })
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use core::{
         fmt,
@@ -868,7 +856,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
 
         thread::spawn(move || {
-            let redirected = await_redirect_on(&listener, &redirect_uri, state.as_ref());
+            let redirected = oauth20_redirect_await_on(&listener, &redirect_uri, state.as_ref());
             tx.send(redirected)
         });
 
@@ -1046,7 +1034,7 @@ mod tests {
         });
 
         let state = Oauth20State::try_from(&b"s"[..]).unwrap();
-        let redirected = await_redirect_on(&listener, &redirect_uri, Some(&state)).unwrap();
+        let redirected = oauth20_redirect_await_on(&listener, &redirect_uri, Some(&state)).unwrap();
         let answer = browser.join().unwrap();
 
         assert_eq!(
@@ -1081,7 +1069,7 @@ mod tests {
             interval: 0,
         };
 
-        let response = client(token_endpoint).await_device_access_token(&device);
+        let response = client(token_endpoint).device_access_token_await(&device);
 
         assert!(matches!(response, Ok(Ok(_))));
         server.join().unwrap();
@@ -1101,7 +1089,7 @@ mod tests {
             interval: usize::MAX,
         };
 
-        thread::spawn(move || tx.send(client(token_endpoint).await_device_access_token(&device)));
+        thread::spawn(move || tx.send(client(token_endpoint).device_access_token_await(&device)));
 
         let response = rx
             .recv_timeout(Duration::from_secs(15))
@@ -1155,7 +1143,7 @@ mod tests {
             interval: 1,
         };
 
-        let response = client(token_endpoint).await_device_access_token(&device);
+        let response = client(token_endpoint).device_access_token_await(&device);
 
         assert!(matches!(response, Ok(Ok(_))));
         assert!(
@@ -1178,10 +1166,10 @@ mod tests {
         });
 
         let mut client = client(token_endpoint);
-        client.read_timeout = Some(Duration::from_millis(100));
+        client.http().read_timeout = Some(Duration::from_millis(100));
 
         let params = Oauth20AccessTokenRefreshParams::new("client", "r");
-        let refreshed = client.refresh_access_token(params);
+        let refreshed = client.access_token_refresh(params);
 
         let Err(Oauth20ClientError::AccessTokenRefresh(err)) = refreshed else {
             panic!("expected a refresh error, got {refreshed:?}");
@@ -1220,9 +1208,9 @@ mod tests {
 
         thread::spawn(move || {
             let mut client = client(token_endpoint);
-            client.read_timeout = Some(Duration::from_millis(100));
+            client.http().read_timeout = Some(Duration::from_millis(100));
             let params = Oauth20AccessTokenRefreshParams::new("client", "r");
-            let _ = tx.send(client.refresh_access_token(params));
+            let _ = tx.send(client.access_token_refresh(params));
         });
 
         let refreshed = rx.recv_timeout(Duration::from_secs(2));
@@ -1265,11 +1253,11 @@ mod tests {
         client.client_secret = Some("secret".into());
 
         let params = Oauth20AccessTokenRefreshParams::new("client", "r");
-        assert!(matches!(client.refresh_access_token(params), Ok(Ok(_))));
+        assert!(matches!(client.access_token_refresh(params), Ok(Ok(_))));
 
         let params = Oauth20TokenRevokeParams::new("client", "t");
         assert!(matches!(
-            client.revoke_token(&revoke_endpoint, params),
+            client.token_revoke(&revoke_endpoint, params),
             Ok(Ok(()))
         ));
 
@@ -1307,7 +1295,7 @@ mod tests {
             ..Default::default()
         };
 
-        let registered = client.register_client(&register_endpoint, &params);
+        let registered = client.client_register(&register_endpoint, &params);
         assert!(matches!(registered, Ok(Ok(_))), "{registered:?}");
 
         let register = String::from_utf8(server.join().unwrap()).unwrap();
@@ -1437,16 +1425,16 @@ mod tests {
         let endpoint: Url = "https://register.test/register".parse().unwrap();
         let params = Oauth20ClientRegisterParams::default();
 
-        let blocking = Oauth20Client::register_client(&mut client, &endpoint, &params);
+        let blocking = Oauth20Client::client_register(&mut client, &endpoint, &params);
         assert!(matches!(blocking, Ok(Ok(_))), "{blocking:?}");
 
-        let future = Oauth20ClientAsync::register_client(&mut client, &endpoint, &params);
+        let future = Oauth20ClientAsync::client_register(&mut client, &endpoint, &params);
         let mut context = Context::from_waker(Waker::noop());
         let polled = pin!(future).poll(&mut context);
         assert!(matches!(polled, Poll::Ready(Ok(Ok(_)))), "{polled:?}");
 
         let params = Oauth20AccessTokenRefreshParams::new("client", "r");
-        let refreshed = Oauth20Client::refresh_access_token(&mut client, params);
+        let refreshed = Oauth20Client::access_token_refresh(&mut client, params);
         assert!(matches!(refreshed, Ok(Ok(_))), "{refreshed:?}");
 
         let [blocking, future, refresh] = &client.sent[..] else {
@@ -1467,11 +1455,11 @@ mod tests {
         };
 
         let params = Oauth20AccessTokenRefreshParams::new("client", "r");
-        let blocking = Oauth20Client::refresh_access_token(&mut client, params);
+        let blocking = Oauth20Client::access_token_refresh(&mut client, params);
         assert!(matches!(blocking, Ok(Ok(_))));
 
         let params = Oauth20AccessTokenRefreshParams::new("client", "r");
-        let future = Oauth20ClientAsync::refresh_access_token(&mut client, params);
+        let future = Oauth20ClientAsync::access_token_refresh(&mut client, params);
         assert_send(&future);
 
         let mut context = Context::from_waker(Waker::noop());
@@ -1512,11 +1500,73 @@ mod tests {
             answer
         });
 
-        let redirected = await_redirect_on(&listener, &redirect_uri, None).unwrap();
+        let redirected = oauth20_redirect_await_on(&listener, &redirect_uri, None).unwrap();
         assert_eq!(
             redirected.as_str(),
             format!("http://127.0.0.1:{port}/cb?code=c&state=s")
         );
         assert!(browser.join().unwrap().starts_with("HTTP/1.0 200 OK"));
+    }
+
+    /// The same network failure reads the same whatever the exchange, and
+    /// a refusal, before or after any byte, reads as none.
+    #[test]
+    fn http_send_error_tells_the_network_from_a_refusal() {
+        let token_endpoint: Url = "http://127.0.0.1:1/token".parse().unwrap();
+        let params = Oauth20AccessTokenRefreshParams::new("client", "r");
+        let err = client(token_endpoint).access_token_refresh(params);
+        let err = err.unwrap_err();
+        assert!(
+            matches!(err.http_send_error(), Some(HttpSendError::Connect(_))),
+            "{err:?}"
+        );
+
+        let lost = HttpSendError::Net(NetError::Eof);
+        let err = Oauth20ClientError::from(Oauth20TokenRevokeError::SendHttpRevoke(lost));
+        assert!(matches!(
+            err.http_send_error(),
+            Some(HttpSendError::Net(NetError::Eof))
+        ));
+
+        let ftp: Url = "ftp://example.test/token".parse().unwrap();
+        let params = Oauth20AccessTokenRefreshParams::new("client", "r");
+        let err = client(ftp).access_token_refresh(params).unwrap_err();
+        assert!(err.http_send_error().is_none(), "{err:?}");
+
+        let transport = HttpClientError::Send(HttpSendError::Net(NetError::Interrupted));
+        let err = Oauth20ClientError::Transport(Box::new(transport));
+        assert!(matches!(
+            err.http_send_error(),
+            Some(HttpSendError::Net(NetError::Interrupted))
+        ));
+
+        assert!(
+            Oauth20ClientError::DeviceCodeExpired
+                .http_send_error()
+                .is_none()
+        );
+        let refused = Oauth20ClientError::HttpSend(HttpSendError::UrlMissingHost);
+        assert!(refused.http_send_error().is_none());
+    }
+
+    /// The std client offers `http/1.1` through ALPN, and its `Debug`
+    /// shows neither its secret nor the credentials of its endpoint.
+    #[test]
+    fn std_client_offers_http11_and_debug_hides_its_secrets() {
+        let endpoint: Url = "https://alice:hunter2@example.test/token?key=s3cr3t"
+            .parse()
+            .unwrap();
+        let mut client = client(endpoint);
+        client.client_secret = Some("p4ssw0rd".into());
+
+        assert_eq!(client.http().layer().alpn, ["http/1.1"]);
+
+        let debug = format!("{client:?}");
+        assert!(debug.contains("[REDACTED]@example.test/token?key=[REDACTED]"));
+        assert!(debug.contains("\"client\""), "{debug}");
+
+        for secret in ["alice", "hunter2", "s3cr3t", "p4ssw0rd"] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
     }
 }

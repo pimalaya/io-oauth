@@ -93,7 +93,7 @@ fn main() {
         resource: Vec::new(),
     };
 
-    match client.request_access_token(params).unwrap() {
+    match client.access_token_request(params).unwrap() {
         Ok(res) => {
             println!("access token: {:?}", res.access_token.expose_secret());
             println!();

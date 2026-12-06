@@ -14,7 +14,7 @@
 //! assertion used as the authorization grant itself, with the scopes
 //! and the impersonated user inside the claims) is one call away:
 //! sign the claims the same way, then exchange them with
-//! `Oauth20Client::request_jwt_bearer_grant`.
+//! `Oauth20Client::jwt_bearer_grant_request`.
 //!
 //! The steps: load the signing key and derive the certificate thumbprint
 //! where a certificate is given; sign the client assertion, `iss` and `sub`
@@ -90,7 +90,7 @@ fn main() {
     };
 
     let assertion = client
-        .sign_jwt_bearer_assertion(&key, claims, x5t.as_deref(), Duration::from_secs(600))
+        .jwt_bearer_assertion_sign(&key, claims, x5t.as_deref(), Duration::from_secs(600))
         .unwrap();
 
     let params = Oauth20JwtBearerClientCredentialsRequestParams {
@@ -100,7 +100,7 @@ fn main() {
     };
 
     match client
-        .request_jwt_bearer_client_credentials(params)
+        .jwt_bearer_client_credentials_request(params)
         .unwrap()
     {
         Ok(res) => {

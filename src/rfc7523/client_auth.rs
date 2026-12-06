@@ -214,10 +214,7 @@ mod tests {
 
     use crate::{
         rfc7523::client_auth::*,
-        script::{
-            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
-            secret_redirect,
-        },
+        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
     };
 
     #[test]
@@ -231,7 +228,7 @@ mod tests {
         };
 
         let coroutine = oauth20_jwt_bearer_client_credentials_request(IO, send, params);
-        let (result, _) = script(coroutine, vec![Ok(response(503, &[], ""))]);
+        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
 
         assert!(matches!(
             result,
@@ -251,7 +248,7 @@ mod tests {
             };
 
             let coroutine = oauth20_jwt_bearer_client_credentials_request(IO, send, params);
-            script(coroutine, secret_redirect()).0
+            script(coroutine, secret_redirect()).output
         });
 
         let Err(err @ Oauth20JwtBearerClientCredentialsRequestError::Redirect { .. }) = result

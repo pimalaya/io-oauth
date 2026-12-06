@@ -198,10 +198,7 @@ mod tests {
 
     use crate::{
         rfc8628::token::*,
-        script::{
-            IO, SECRET_URL, assert_redirect_redacted, logged, post, response, script,
-            secret_redirect,
-        },
+        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
     };
 
     fn poll(
@@ -216,7 +213,11 @@ mod tests {
         };
 
         let coroutine = oauth20_device_access_token_request(IO, send, params);
-        script(coroutine, vec![Ok(response(status, &[], body))]).0
+        script(
+            coroutine,
+            vec![crate::script::send(status, body.as_bytes())],
+        )
+        .output
     }
 
     fn next(body: &str, interval: Duration) -> Option<Duration> {
@@ -246,7 +247,7 @@ mod tests {
             };
 
             let coroutine = oauth20_device_access_token_request(IO, send, params);
-            script(coroutine, secret_redirect()).0
+            script(coroutine, secret_redirect()).output
         });
 
         let Err(err @ Oauth20DeviceAccessTokenRequestError::Redirect { .. }) = result else {

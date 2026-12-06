@@ -57,17 +57,18 @@
 //! key in [`rfc7523::assertion`] sits behind the `jwt-bearer` feature
 //! since it pulls the rsa and sha1 crates.
 //!
-//! The optional `client` module (`std` feature) holds the
+//! The optional `client` module (`client` feature, no std) holds the
 //! `Oauth20Client` and `Oauth20ClientAsync` traits, which run the
-//! exchanges on any host implementing their `run`, and the std-blocking
-//! `Oauth20ClientStd`: io-http's layer over pimalaya-stream's network
-//! host, one connection per origin, plus the clock, the sleep between
-//! device polls and the local listener waiting for the authorization
-//! redirect. It spans the RFC modules (token operations, device grant,
-//! dynamic client registration), which is why it lives at the crate root
-//! rather than under one of them; a future OAuth version would add its
-//! own client alongside, unified behind a version-agnostic wrapper only
-//! once one exists.
+//! exchanges on any host implementing their `run`, and, under the `std`
+//! feature, the std-blocking `Oauth20ClientStd`: io-http's
+//! `HttpClientStd` over pimalaya-stream's network host, one connection
+//! per origin, plus the clock, the sleep between device polls and the
+//! local listener waiting for the authorization redirect. It spans the
+//! RFC modules (token operations, device grant, dynamic client
+//! registration), which is why it lives at the crate root rather than
+//! under one of them; a future OAuth version would add its own client
+//! alongside, unified behind a version-agnostic wrapper only once one
+//! exists.
 //!
 //! ## Running a coroutine
 //!
@@ -179,8 +180,8 @@ extern crate alloc;
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
-#[cfg(feature = "std")]
-#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+#[cfg(feature = "client")]
+#[cfg_attr(docsrs, doc(cfg(feature = "client")))]
 pub mod client;
 #[cfg(feature = "client")]
 mod random;
