@@ -95,4 +95,12 @@ A host answering the exchanges SHALL hand a 3xx response back unchanged and SHAL
 - THEN `http_send_error` gives `HttpSendError::Connect`
 
 ### Requirement: The std client's Debug hides its secrets
-`Oauth20ClientStd` SHALL implement `Debug` showing its HTTP client as io-http shows it, its token endpoint through `HttpUrlLog`, its client id and its client secret redacted.
+`Oauth20ClientStd` SHALL implement `Debug` showing its HTTP client as io-http shows it, its token endpoint through `HttpUrlLog`, its client id in clear and its client secret redacted.
+
+### Requirement: A write is never sent again
+Every exchange is a POST, which io-http's layer never sends again: one lost with a reused connection SHALL fail with the network error that lost it, written once, which `Oauth20ClientError::http_send_error` finds. The docs of `Oauth20Client` and `Oauth20ClientAsync` SHALL say so, and that its first attempt may have landed, a code or a rotated refresh token sent again being refused as spent.
+
+#### Scenario: A token request lost on the way
+- GIVEN a host failing the token request with a network error
+- WHEN the exchange completes
+- THEN it fails with `SendHttpRequest` holding that error, the request asked once, and `Oauth20ClientError::http_send_error` finds it

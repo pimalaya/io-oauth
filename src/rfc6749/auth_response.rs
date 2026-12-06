@@ -12,7 +12,6 @@ use serde::{
     Deserialize, Serialize,
     de::value::{CowStrDeserializer, Error},
 };
-use thiserror::Error as ThisError;
 use url::Url;
 
 use crate::rfc6749::state::Oauth20State;
@@ -65,22 +64,36 @@ impl<'a> Oauth20AuthParams<'a> {
 }
 
 /// Errors returned by [`Oauth20AuthParams::validate`].
-#[derive(Debug, ThisError)]
+#[derive(Debug)]
 pub enum Oauth20AuthParamsValidationError<'a> {
     /// The authorization server returned an error response.
-    #[error("Authorization error: {_0}")]
     Server(Oauth20AuthErrorParams<'a>),
     /// A state was expected in the response but none was returned.
-    #[error("Authorization state missing from response")]
     StateMissing,
     /// The state returned by the server does not match the expected
     /// one (CSRF mismatch).
-    #[error("Authorization state mismatch")]
     StateMismatch,
     /// The response names another issuer than the expected one (mix-up).
-    #[error("Authorization response issued by `{0}`, not by the expected server")]
     IssuerMismatch(Cow<'a, str>),
 }
+
+impl fmt::Display for Oauth20AuthParamsValidationError<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Server(params) => write!(f, "Authorization error: {params}"),
+            Self::StateMissing => f.write_str("Authorization state missing from response"),
+            Self::StateMismatch => f.write_str("Authorization state mismatch"),
+            Self::IssuerMismatch(iss) => {
+                write!(
+                    f,
+                    "Authorization response issued by `{iss}`, not by the expected server"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for Oauth20AuthParamsValidationError<'_> {}
 
 impl<'a> From<&'a Url> for Oauth20AuthParams<'a> {
     fn from(url: &'a Url) -> Self {

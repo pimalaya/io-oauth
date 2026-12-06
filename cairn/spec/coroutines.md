@@ -61,3 +61,11 @@ The message and the `Debug` of the redirect error of every coroutine SHALL show 
 - GIVEN a coroutine posting to `https://alice:hunter2@example.test/token?token=s3cr3t`, answered `302` with `Location: https://alice:hunter2@other.test/x?token=s3cr3t#frag`
 - WHEN its error is printed with `{}` and `{:?}`, and its log lines are captured
 - THEN the error shows `https://[REDACTED]@other.test/x?token=[REDACTED]`, the log the request URL redacted, and neither `hunter2`, `s3cr3t` nor the fragment appears in any of them
+
+### Requirement: An error message says its own level once
+Every error SHALL be written by hand, with its own `Display` and `Error`, and no derive crate. A `Display` SHALL never print the error it wraps, which `source()` alone returns, so that a chain walked through `source()` says each level once; a variant holding only a cause opaque to the caller (a parser's message) MAY print it. A transparent variant (the send and parse variants of the coroutine errors, every `Oauth20ClientError` variant but `DeviceCodeExpired`, `UrlMissingHost` and `UrlMissingPort`) SHALL show its inner error's message and hand on its inner error's source.
+
+#### Scenario: A registration whose params do not serialize
+- GIVEN `Oauth20ClientRegisterError::SerializeParams` holding a JSON error
+- WHEN its chain is walked through `source()`
+- THEN it reads "Serialize OAuth 2.0 client registration params", then the JSON error, the first not repeating the second

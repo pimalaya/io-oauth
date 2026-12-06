@@ -27,9 +27,9 @@
 //! [`token_endpoint`]: Oauth20Client::token_endpoint
 //! [`HttpClientStd`]: io_http::client::HttpClientStd
 
-use core::{error::Error, future::Future};
+use core::{error::Error, fmt, future::Future};
 #[cfg(feature = "std")]
-use core::{fmt, str, time::Duration};
+use core::{str, time::Duration};
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 #[cfg(feature = "std")]
@@ -60,7 +60,6 @@ use io_http::{
 use pimalaya_stream::net::NetHost;
 #[cfg(feature = "std")]
 use secrecy::{ExposeSecret, SecretString};
-use thiserror::Error;
 use url::Url;
 #[cfg(feature = "std")]
 use url::form_urlencoded::byte_serialize;
@@ -91,56 +90,45 @@ const REDIRECT_LINE_MAX: usize = 8 * 1024;
 const REDIRECT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Errors returned by the client surfaces.
-#[derive(Debug, Error)]
+///
+/// Every variant but [`Self::DeviceCodeExpired`], [`Self::UrlMissingHost`]
+/// and [`Self::UrlMissingPort`] is transparent: it shows its inner error's
+/// message and hands on its inner error's source.
+#[derive(Debug)]
 pub enum Oauth20ClientError {
     /// The redirect listener failed.
     #[cfg(feature = "std")]
     #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
-    #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(io::Error),
     /// The authorization code exchange failed.
-    #[error(transparent)]
-    AccessTokenRequest(#[from] Oauth20AccessTokenRequestError),
+    AccessTokenRequest(Oauth20AccessTokenRequestError),
     /// The token refresh failed.
-    #[error(transparent)]
-    AccessTokenRefresh(#[from] Oauth20AccessTokenRefreshError),
+    AccessTokenRefresh(Oauth20AccessTokenRefreshError),
     /// The client credentials exchange failed.
-    #[error(transparent)]
-    ClientCredentialsRequest(#[from] Oauth20ClientCredentialsRequestError),
+    ClientCredentialsRequest(Oauth20ClientCredentialsRequestError),
     /// The device authorization request failed.
-    #[error(transparent)]
-    DeviceAuthRequest(#[from] Oauth20DeviceAuthRequestError),
+    DeviceAuthRequest(Oauth20DeviceAuthRequestError),
     /// A device access token poll failed.
-    #[error(transparent)]
-    DeviceAccessTokenRequest(#[from] Oauth20DeviceAccessTokenRequestError),
+    DeviceAccessTokenRequest(Oauth20DeviceAccessTokenRequestError),
     /// The device code expired before the user completed the flow.
-    #[error("OAuth 2.0 device code expired before the user completed authorization")]
     DeviceCodeExpired,
     /// The JWT bearer grant exchange failed.
-    #[error(transparent)]
-    JwtBearerGrantRequest(#[from] Oauth20JwtBearerGrantRequestError),
+    JwtBearerGrantRequest(Oauth20JwtBearerGrantRequestError),
     /// The JWT-authenticated client credentials exchange failed.
-    #[error(transparent)]
-    JwtBearerClientCredentialsRequest(#[from] Oauth20JwtBearerClientCredentialsRequestError),
+    JwtBearerClientCredentialsRequest(Oauth20JwtBearerClientCredentialsRequestError),
     /// The JWT bearer assertion could not be signed.
     #[cfg(feature = "jwt-bearer")]
-    #[error(transparent)]
-    JwtBearerSign(#[from] Oauth20JwtBearerSignError),
+    JwtBearerSign(Oauth20JwtBearerSignError),
     /// The token revocation failed.
-    #[error(transparent)]
-    TokenRevoke(#[from] Oauth20TokenRevokeError),
+    TokenRevoke(Oauth20TokenRevokeError),
     /// The client registration failed.
-    #[error(transparent)]
-    ClientRegister(#[from] Oauth20ClientRegisterError),
+    ClientRegister(Oauth20ClientRegisterError),
     /// A bare HTTP exchange run on the client failed, such as io-http's
     /// `http_send` probing an endpoint.
-    #[error(transparent)]
-    HttpSend(#[from] HttpSendError),
+    HttpSend(HttpSendError),
     /// The redirect URI has no host.
-    #[error("OAuth 2.0 URL `{0}` has no host")]
     UrlMissingHost(String),
     /// The redirect URI has no port and no known default.
-    #[error("OAuth 2.0 URL `{0}` has no port")]
     UrlMissingPort(String),
     /// The implementor's own transport failed.
     ///
@@ -148,8 +136,131 @@ pub enum Oauth20ClientError {
     /// so they come back in the exchange's error; this variant is for
     /// failures outside any coroutine, such as a JNI upcall or a
     /// runtime-specific socket error.
-    #[error(transparent)]
     Transport(Box<dyn Error + Send + Sync>),
+}
+
+impl fmt::Display for Oauth20ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            #[cfg(feature = "std")]
+            Self::Io(err) => fmt::Display::fmt(err, f),
+            Self::AccessTokenRequest(err) => fmt::Display::fmt(err, f),
+            Self::AccessTokenRefresh(err) => fmt::Display::fmt(err, f),
+            Self::ClientCredentialsRequest(err) => fmt::Display::fmt(err, f),
+            Self::DeviceAuthRequest(err) => fmt::Display::fmt(err, f),
+            Self::DeviceAccessTokenRequest(err) => fmt::Display::fmt(err, f),
+            Self::DeviceCodeExpired => {
+                f.write_str("OAuth 2.0 device code expired before the user completed authorization")
+            }
+            Self::JwtBearerGrantRequest(err) => fmt::Display::fmt(err, f),
+            Self::JwtBearerClientCredentialsRequest(err) => fmt::Display::fmt(err, f),
+            #[cfg(feature = "jwt-bearer")]
+            Self::JwtBearerSign(err) => fmt::Display::fmt(err, f),
+            Self::TokenRevoke(err) => fmt::Display::fmt(err, f),
+            Self::ClientRegister(err) => fmt::Display::fmt(err, f),
+            Self::HttpSend(err) => fmt::Display::fmt(err, f),
+            Self::UrlMissingHost(url) => write!(f, "OAuth 2.0 URL `{url}` has no host"),
+            Self::UrlMissingPort(url) => write!(f, "OAuth 2.0 URL `{url}` has no port"),
+            Self::Transport(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl Error for Oauth20ClientError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            #[cfg(feature = "std")]
+            Self::Io(err) => err.source(),
+            Self::AccessTokenRequest(err) => err.source(),
+            Self::AccessTokenRefresh(err) => err.source(),
+            Self::ClientCredentialsRequest(err) => err.source(),
+            Self::DeviceAuthRequest(err) => err.source(),
+            Self::DeviceAccessTokenRequest(err) => err.source(),
+            Self::JwtBearerGrantRequest(err) => err.source(),
+            Self::JwtBearerClientCredentialsRequest(err) => err.source(),
+            #[cfg(feature = "jwt-bearer")]
+            Self::JwtBearerSign(err) => err.source(),
+            Self::TokenRevoke(err) => err.source(),
+            Self::ClientRegister(err) => err.source(),
+            Self::HttpSend(err) => err.source(),
+            Self::Transport(err) => err.source(),
+            Self::DeviceCodeExpired | Self::UrlMissingHost(_) | Self::UrlMissingPort(_) => None,
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl From<io::Error> for Oauth20ClientError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<Oauth20AccessTokenRequestError> for Oauth20ClientError {
+    fn from(err: Oauth20AccessTokenRequestError) -> Self {
+        Self::AccessTokenRequest(err)
+    }
+}
+
+impl From<Oauth20AccessTokenRefreshError> for Oauth20ClientError {
+    fn from(err: Oauth20AccessTokenRefreshError) -> Self {
+        Self::AccessTokenRefresh(err)
+    }
+}
+
+impl From<Oauth20ClientCredentialsRequestError> for Oauth20ClientError {
+    fn from(err: Oauth20ClientCredentialsRequestError) -> Self {
+        Self::ClientCredentialsRequest(err)
+    }
+}
+
+impl From<Oauth20DeviceAuthRequestError> for Oauth20ClientError {
+    fn from(err: Oauth20DeviceAuthRequestError) -> Self {
+        Self::DeviceAuthRequest(err)
+    }
+}
+
+impl From<Oauth20DeviceAccessTokenRequestError> for Oauth20ClientError {
+    fn from(err: Oauth20DeviceAccessTokenRequestError) -> Self {
+        Self::DeviceAccessTokenRequest(err)
+    }
+}
+
+impl From<Oauth20JwtBearerGrantRequestError> for Oauth20ClientError {
+    fn from(err: Oauth20JwtBearerGrantRequestError) -> Self {
+        Self::JwtBearerGrantRequest(err)
+    }
+}
+
+impl From<Oauth20JwtBearerClientCredentialsRequestError> for Oauth20ClientError {
+    fn from(err: Oauth20JwtBearerClientCredentialsRequestError) -> Self {
+        Self::JwtBearerClientCredentialsRequest(err)
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl From<Oauth20JwtBearerSignError> for Oauth20ClientError {
+    fn from(err: Oauth20JwtBearerSignError) -> Self {
+        Self::JwtBearerSign(err)
+    }
+}
+
+impl From<Oauth20TokenRevokeError> for Oauth20ClientError {
+    fn from(err: Oauth20TokenRevokeError) -> Self {
+        Self::TokenRevoke(err)
+    }
+}
+
+impl From<Oauth20ClientRegisterError> for Oauth20ClientError {
+    fn from(err: Oauth20ClientRegisterError) -> Self {
+        Self::ClientRegister(err)
+    }
+}
+
+impl From<HttpSendError> for Oauth20ClientError {
+    fn from(err: HttpSendError) -> Self {
+        Self::HttpSend(err)
+    }
 }
 
 impl Oauth20ClientError {
@@ -282,6 +393,17 @@ macro_rules! oauth20_client_commands {
         /// [`HttpRedirectDecide`] before following one, which the host
         /// answers to decide; no exchange below asks it.
         ///
+        /// A host may resend a safe request: io-http's layer, which
+        /// [`Oauth20ClientStd`] runs, sends a GET once more on a new
+        /// connection when a reused one fails before any byte of the
+        /// response. It never sends a write again, and every exchange below
+        /// is a POST: one lost that way is written once and fails with the
+        /// network error that lost it, which
+        /// [`Oauth20ClientError::http_send_error`] finds. Its first attempt
+        /// may have landed: a code or a refresh token sent again may be
+        /// refused as already used, so start the flow again rather than
+        /// resend a code, and expect a rotated refresh token to be spent.
+        ///
         /// The trait is not dyn-compatible, because [`run`] is generic.
         ///
         /// [`run`]: Self::run
@@ -335,10 +457,11 @@ macro_rules! oauth20_client_commands {
         /// would exclude a client built on a thread-affine handle.
         ///
         /// What [`Oauth20Client`] says of [`post`], of the profile, of the
-        /// read deadline and of redirects holds here: a host stamps the
-        /// profile ([`HttpYield::set_profile`]), bounds each read, and
-        /// hands a 3xx response back unchanged, never following it, lest
-        /// the secrets an exchange posts reach another origin.
+        /// read deadline, of redirects and of resends holds here: a host
+        /// stamps the profile ([`HttpYield::set_profile`]), bounds each
+        /// read, hands a 3xx response back unchanged, never following it,
+        /// lest the secrets an exchange posts reach another origin, and
+        /// never sends an exchange, a POST, twice.
         ///
         /// [`run`]: Self::run
         /// [`post`]: Self::post
@@ -1567,6 +1690,56 @@ mod tests {
 
         for secret in ["alice", "hunter2", "s3cr3t", "p4ssw0rd"] {
             assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
+    }
+
+    /// The top message of each chain says its own level once: none
+    /// repeats the message of an error its `source` chain returns
+    /// (GUIDELINES crate-009).
+    #[test]
+    fn no_error_message_repeats_its_source() {
+        use alloc::{boxed::Box, string::ToString, vec};
+
+        use crate::{
+            rfc6749::access_token_request::Oauth20AccessTokenRequestError,
+            rfc7591::register::Oauth20ClientRegisterError,
+        };
+
+        let json = || serde_json::from_str::<u8>("x").unwrap_err();
+        let lost = || HttpSendError::Connect(NetError::Eof);
+
+        #[allow(unused_mut)]
+        let mut errors: Vec<Box<dyn Error>> = vec![
+            Box::new(Oauth20ClientRegisterError::SerializeParams(json())),
+            Box::new(Oauth20ClientError::from(
+                Oauth20ClientRegisterError::SerializeParams(json()),
+            )),
+            Box::new(Oauth20AccessTokenRequestError::SendHttpRequest(lost())),
+            Box::new(Oauth20ClientError::from(
+                Oauth20AccessTokenRequestError::SendHttpRequest(lost()),
+            )),
+        ];
+
+        #[cfg(feature = "jwt-bearer")]
+        {
+            use crate::rfc7523::assertion::{Oauth20JwtBearerKey, Oauth20JwtBearerSignError};
+
+            let key = Oauth20JwtBearerKey::from_pkcs8_der(b"not a key").unwrap_err();
+            errors.push(Box::new(key));
+            errors.push(Box::new(Oauth20JwtBearerSignError::Serialize(json())));
+        }
+
+        for err in errors {
+            let top = err.to_string();
+            let mut cur = err.source();
+
+            while let Some(source) = cur {
+                assert!(
+                    !top.contains(&source.to_string()),
+                    "{top:?} repeats {source}"
+                );
+                cur = source.source();
+            }
         }
     }
 }

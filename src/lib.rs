@@ -183,7 +183,7 @@ extern crate std;
 #[cfg(feature = "client")]
 #[cfg_attr(docsrs, doc(cfg(feature = "client")))]
 pub mod client;
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 mod random;
 pub mod rfc6749;
 #[cfg(feature = "client")]

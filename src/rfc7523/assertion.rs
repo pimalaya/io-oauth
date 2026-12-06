@@ -10,6 +10,9 @@
 //! feature since they pull the rsa and sha1 crates.
 
 #[cfg(feature = "jwt-bearer")]
+use core::{error::Error, fmt};
+
+#[cfg(feature = "jwt-bearer")]
 use alloc::vec::Vec;
 use alloc::{
     borrow::Cow,
@@ -37,8 +40,6 @@ use serde_json::Value;
 use sha1::Sha1;
 #[cfg(feature = "jwt-bearer")]
 use sha2::{Digest, Sha256};
-#[cfg(feature = "jwt-bearer")]
-use thiserror::Error;
 
 /// The claim set of a JWT bearer assertion.
 ///
@@ -123,29 +124,94 @@ struct Header<'a> {
 
 /// Errors that can occur while parsing a signing key.
 #[cfg(feature = "jwt-bearer")]
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum Oauth20JwtBearerKeyError {
     /// The PKCS#8 private key could not be parsed.
-    #[error("Parse PKCS#8 RSA private key: {0}")]
-    Pkcs8(#[from] pkcs8::Error),
+    Pkcs8(pkcs8::Error),
     /// The PKCS#1 private key could not be parsed.
-    #[error("Parse PKCS#1 RSA private key: {0}")]
-    Pkcs1(#[from] pkcs1::Error),
+    Pkcs1(pkcs1::Error),
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl fmt::Display for Oauth20JwtBearerKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pkcs8(_) => f.write_str("Parse PKCS#8 RSA private key"),
+            Self::Pkcs1(_) => f.write_str("Parse PKCS#1 RSA private key"),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl Error for Oauth20JwtBearerKeyError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Pkcs8(err) => Some(err),
+            Self::Pkcs1(err) => Some(err),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl From<pkcs8::Error> for Oauth20JwtBearerKeyError {
+    fn from(err: pkcs8::Error) -> Self {
+        Self::Pkcs8(err)
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl From<pkcs1::Error> for Oauth20JwtBearerKeyError {
+    fn from(err: pkcs1::Error) -> Self {
+        Self::Pkcs1(err)
+    }
 }
 
 /// Errors that can occur while signing an assertion.
 #[cfg(feature = "jwt-bearer")]
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum Oauth20JwtBearerSignError {
     /// The claim set leaves the required `exp` claim unset.
-    #[error("Missing exp claim in JWT bearer assertion")]
     MissingExpClaim,
     /// The header or claims could not be serialized to JSON.
-    #[error("Serialize JWT bearer assertion: {0}")]
-    Serialize(#[from] serde_json::Error),
+    Serialize(serde_json::Error),
     /// The RS256 signature could not be produced.
-    #[error("Sign JWT bearer assertion: {0}")]
-    Sign(#[from] rsa::signature::Error),
+    Sign(rsa::signature::Error),
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl fmt::Display for Oauth20JwtBearerSignError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingExpClaim => f.write_str("Missing exp claim in JWT bearer assertion"),
+            Self::Serialize(_) => f.write_str("Serialize JWT bearer assertion"),
+            Self::Sign(_) => f.write_str("Sign JWT bearer assertion"),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl Error for Oauth20JwtBearerSignError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::MissingExpClaim => None,
+            Self::Serialize(err) => Some(err),
+            Self::Sign(err) => Some(err),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl From<serde_json::Error> for Oauth20JwtBearerSignError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Serialize(err)
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl From<rsa::signature::Error> for Oauth20JwtBearerSignError {
+    fn from(err: rsa::signature::Error) -> Self {
+        Self::Sign(err)
+    }
 }
 
 /// The RSA private key signing JWT bearer assertions with RS256.

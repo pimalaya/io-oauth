@@ -25,7 +25,7 @@ use io_free::{
     pump::{Pump, PumpState},
 };
 use io_http::{
-    coroutine::{Http, HttpOutput, HttpSendParams, HttpYield},
+    coroutine::{Http, HttpOutput, HttpSendError, HttpSendParams, HttpYield},
     layer::{HttpLayer, http_layer},
     rfc9110::{request::HttpRequest, response::HttpResponse, status::HttpStatusCode},
 };
@@ -63,6 +63,13 @@ impl<T> Run<T> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The one request sent, as it goes on the wire in HTTP/1.1.
+    pub fn wire(&self) -> String {
+        let requests = self.requests();
+        assert_eq!(requests.len(), 1, "expected one request");
+        wire(requests[0])
     }
 }
 
@@ -121,6 +128,16 @@ pub(crate) fn send(status: u16, body: &[u8]) -> HttpOutput<'static> {
     HttpOutput::Send(Ok(response(status, &[], body)))
 }
 
+/// A reply to `HttpSend`: a 200 response carrying `body`.
+pub(crate) fn ok(body: &[u8]) -> HttpOutput<'static> {
+    send(200, body)
+}
+
+/// A reply to `HttpSend`: the exchange failed with `err`.
+pub(crate) fn fail(err: HttpSendError) -> HttpOutput<'static> {
+    HttpOutput::Send(Err(err))
+}
+
 /// A reply to `HttpSend`: a response of `status` carrying `headers` and no
 /// body.
 pub(crate) fn send_with(status: u16, headers: &[(&str, &str)]) -> HttpOutput<'static> {
@@ -138,6 +155,12 @@ pub(crate) fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Ht
             .collect(),
         body: body.to_vec(),
     }
+}
+
+/// `request` as it goes on the wire in HTTP/1.1.
+pub(crate) fn wire(request: &HttpRequest) -> String {
+    let bytes = request.to_http_11_vec().expect("serialisable request");
+    String::from_utf8(bytes).expect("UTF-8 request")
 }
 
 fn name(ask: &HttpYield) -> String {

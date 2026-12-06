@@ -34,7 +34,7 @@
 //!
 //! [`HttpSend`]: io_http::coroutine::HttpSend
 
-use core::{fmt, future::Future};
+use core::{error::Error, fmt, future::Future};
 
 use alloc::{
     borrow::Cow,
@@ -48,7 +48,6 @@ use io_http::{
     rfc3986::redact::HttpUrlLog,
 };
 use log::{debug, trace};
-use thiserror::Error;
 use url::{Url, form_urlencoded::Serializer};
 
 use crate::{
@@ -104,25 +103,59 @@ impl fmt::Display for Oauth20ClientCredentialsRequestParams<'_> {
 }
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Error)]
 pub enum Oauth20ClientCredentialsRequestError {
     /// The HTTP request could not be sent.
-    #[error(transparent)]
-    SendHttpRequest(#[from] HttpSendError),
+    SendHttpRequest(HttpSendError),
     /// The HTTP response could not be parsed.
-    #[error(transparent)]
-    ParseHttpResponse(#[from] serde_json::Error),
+    ParseHttpResponse(serde_json::Error),
     /// The server answered an error status without an OAuth error body.
-    #[error("Unexpected client credentials status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
         /// The redirection HTTP status code.
         code: u16,
     },
+}
+
+impl fmt::Display for Oauth20ClientCredentialsRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendHttpRequest(err) => fmt::Display::fmt(err, f),
+            Self::ParseHttpResponse(err) => fmt::Display::fmt(err, f),
+            Self::Status(status) => write!(f, "Unexpected client credentials status {status}"),
+            Self::Redirect { url, code } => {
+                write!(
+                    f,
+                    "Unexpected redirection {code} to {}",
+                    HttpUrlLog(url.as_str())
+                )
+            }
+        }
+    }
+}
+
+impl Error for Oauth20ClientCredentialsRequestError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::SendHttpRequest(err) => err.source(),
+            Self::ParseHttpResponse(err) => err.source(),
+            Self::Status(_) | Self::Redirect { .. } => None,
+        }
+    }
+}
+
+impl From<HttpSendError> for Oauth20ClientCredentialsRequestError {
+    fn from(err: HttpSendError) -> Self {
+        Self::SendHttpRequest(err)
+    }
+}
+
+impl From<serde_json::Error> for Oauth20ClientCredentialsRequestError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::ParseHttpResponse(err)
+    }
 }
 
 impl fmt::Debug for Oauth20ClientCredentialsRequestError {

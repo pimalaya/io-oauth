@@ -42,7 +42,7 @@
 //!
 //! [`HttpSend`]: io_http::coroutine::HttpSend
 
-use core::{fmt, future::Future};
+use core::{error::Error, fmt, future::Future};
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
@@ -53,7 +53,6 @@ use io_http::{
 };
 use log::{debug, trace};
 use secrecy::{ExposeSecret, SecretString};
-use thiserror::Error;
 use url::{Url, form_urlencoded::Serializer};
 
 use crate::{
@@ -134,25 +133,59 @@ impl<'a> Oauth20AccessTokenRequestParams<'a> {
 }
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Error)]
 pub enum Oauth20AccessTokenRequestError {
     /// The HTTP request could not be sent.
-    #[error(transparent)]
-    SendHttpRequest(#[from] HttpSendError),
+    SendHttpRequest(HttpSendError),
     /// The HTTP response could not be parsed.
-    #[error(transparent)]
-    ParseHttpResponse(#[from] serde_json::Error),
+    ParseHttpResponse(serde_json::Error),
     /// The server answered an error status without an OAuth error body.
-    #[error("Unexpected access token status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
         /// The redirection HTTP status code.
         code: u16,
     },
+}
+
+impl fmt::Display for Oauth20AccessTokenRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendHttpRequest(err) => fmt::Display::fmt(err, f),
+            Self::ParseHttpResponse(err) => fmt::Display::fmt(err, f),
+            Self::Status(status) => write!(f, "Unexpected access token status {status}"),
+            Self::Redirect { url, code } => {
+                write!(
+                    f,
+                    "Unexpected redirection {code} to {}",
+                    HttpUrlLog(url.as_str())
+                )
+            }
+        }
+    }
+}
+
+impl Error for Oauth20AccessTokenRequestError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::SendHttpRequest(err) => err.source(),
+            Self::ParseHttpResponse(err) => err.source(),
+            Self::Status(_) | Self::Redirect { .. } => None,
+        }
+    }
+}
+
+impl From<HttpSendError> for Oauth20AccessTokenRequestError {
+    fn from(err: HttpSendError) -> Self {
+        Self::SendHttpRequest(err)
+    }
+}
+
+impl From<serde_json::Error> for Oauth20AccessTokenRequestError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::ParseHttpResponse(err)
+    }
 }
 
 impl fmt::Debug for Oauth20AccessTokenRequestError {
@@ -204,6 +237,7 @@ pub fn oauth20_access_token_request<V: Yields<HttpSend>>(
 mod tests {
     use alloc::{format, string::String, vec, vec::Vec};
 
+    use io_free::net::NetError;
     use io_http::{
         coroutine::{HttpOutput, HttpSendError},
         rfc9110::request::{HttpRequest, HttpRequestError},
@@ -214,8 +248,8 @@ mod tests {
     use crate::{
         rfc6749::{access_token_request::*, issue_access_token::*},
         script::{
-            IO, SECRET_URL, assert_redirect_redacted, layer, logged, post, response, script,
-            secret_redirect,
+            IO, SECRET_URL, assert_redirect_redacted, fail, layer, logged, ok, post, response,
+            script, secret_redirect,
         },
     };
 
@@ -362,6 +396,44 @@ mod tests {
             request.body,
             b"grant_type=authorization_code&code=code&client_id=client"
         );
+    }
+
+    #[test]
+    fn the_request_goes_on_the_wire_as_a_form_post() {
+        let send = post("https://example.test/token");
+        let coroutine = oauth20_access_token_request(IO, send, params("code"));
+        let run = script(coroutine, vec![ok(br#"{"access_token":"t"}"#)]);
+        let wire = run.wire();
+
+        assert!(wire.starts_with("POST /token HTTP/1.1\r\n"), "{wire}");
+        assert!(
+            wire.contains(&format!("Content-Type: {OAUTH20_FORM}\r\n")),
+            "{wire}"
+        );
+        assert!(wire.ends_with("\r\n\r\ngrant_type=authorization_code&code=code&client_id=client"));
+    }
+
+    /// A token request is a POST, which the layer never sends again: an
+    /// exchange lost on the way fails with its network error, which
+    /// `Oauth20ClientError::http_send_error` finds.
+    #[test]
+    fn a_lost_exchange_fails_with_its_network_error() {
+        let send = post("https://example.test/token");
+        let coroutine = oauth20_access_token_request(IO, send, params("code"));
+        let run = script(coroutine, vec![fail(HttpSendError::Net(NetError::Eof))]);
+
+        assert_eq!(run.requests().len(), 1);
+
+        let Err(err) = run.output else {
+            panic!("expected an error");
+        };
+
+        let Oauth20AccessTokenRequestError::SendHttpRequest(HttpSendError::Net(_)) = &err else {
+            panic!("expected the network error, got {err:?}");
+        };
+
+        let err = crate::client::Oauth20ClientError::from(err);
+        assert!(err.http_send_error().is_some());
     }
 
     #[test]

@@ -36,7 +36,7 @@
 //!
 //! [`HttpSend`]: io_http::coroutine::HttpSend
 
-use core::{fmt, future::Future};
+use core::{error::Error, fmt, future::Future};
 
 use alloc::{
     string::{String, ToString},
@@ -51,7 +51,6 @@ use io_http::{
 use log::{debug, trace};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-use thiserror::Error;
 use url::{Url, form_urlencoded::Serializer};
 
 use crate::send::{
@@ -62,26 +61,53 @@ use crate::send::{
 pub type Oauth20TokenRevokeResponse = Result<(), Oauth20TokenRevokeErrorParams>;
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Error)]
 pub enum Oauth20TokenRevokeError {
     /// The HTTP request could not be sent.
-    #[error(transparent)]
-    SendHttpRevoke(#[from] HttpSendError),
+    SendHttpRevoke(HttpSendError),
     /// The server answered an error status without an OAuth error body.
     ///
     /// A 503 asks the client to retry later.
     ///
     /// Refs: <https://datatracker.ietf.org/doc/html/rfc7009#section-2.2.1>
-    #[error("Unexpected token revocation status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
         /// The redirection HTTP status code.
         code: u16,
     },
+}
+
+impl fmt::Display for Oauth20TokenRevokeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendHttpRevoke(err) => fmt::Display::fmt(err, f),
+            Self::Status(status) => write!(f, "Unexpected token revocation status {status}"),
+            Self::Redirect { url, code } => {
+                write!(
+                    f,
+                    "Unexpected redirection {code} to {}",
+                    HttpUrlLog(url.as_str())
+                )
+            }
+        }
+    }
+}
+
+impl Error for Oauth20TokenRevokeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::SendHttpRevoke(err) => err.source(),
+            Self::Status(_) | Self::Redirect { .. } => None,
+        }
+    }
+}
+
+impl From<HttpSendError> for Oauth20TokenRevokeError {
+    fn from(err: HttpSendError) -> Self {
+        Self::SendHttpRevoke(err)
+    }
 }
 
 impl fmt::Debug for Oauth20TokenRevokeError {

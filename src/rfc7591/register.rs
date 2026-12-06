@@ -41,7 +41,7 @@
 //!
 //! [`HttpSend`]: io_http::coroutine::HttpSend
 
-use core::{fmt, future::Future};
+use core::{error::Error, fmt, future::Future};
 
 use alloc::{string::String, vec::Vec};
 
@@ -53,7 +53,6 @@ use io_http::{
 use log::{debug, trace};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 use url::Url;
 
 use crate::send::{Oauth20SendError, oauth20_redirect_debug, oauth20_send, oauth20_send_body};
@@ -183,28 +182,65 @@ pub enum Oauth20ClientRegisterErrorCode {
 }
 
 /// Errors that can occur during the coroutine progression.
-#[derive(Error)]
 pub enum Oauth20ClientRegisterError {
     /// The client metadata could not be serialized.
-    #[error("Serialize OAuth 2.0 client registration params: {0}")]
-    SerializeParams(#[source] serde_json::Error),
+    SerializeParams(serde_json::Error),
     /// The HTTP request could not be sent.
-    #[error(transparent)]
-    SendHttpRegister(#[from] HttpSendError),
+    SendHttpRegister(HttpSendError),
     /// The HTTP response could not be parsed.
-    #[error(transparent)]
-    ParseHttpResponse(#[from] serde_json::Error),
+    ParseHttpResponse(serde_json::Error),
     /// The server answered an error status without an OAuth error body.
-    #[error("Unexpected client registration status {0}")]
     Status(u16),
     /// The server answered with an unexpected redirection.
-    #[error("Unexpected redirection {code} to {}", HttpUrlLog(.url.as_str()))]
     Redirect {
         /// The redirection target URL.
         url: Url,
         /// The redirection HTTP status code.
         code: u16,
     },
+}
+
+impl fmt::Display for Oauth20ClientRegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SerializeParams(_) => {
+                f.write_str("Serialize OAuth 2.0 client registration params")
+            }
+            Self::SendHttpRegister(err) => fmt::Display::fmt(err, f),
+            Self::ParseHttpResponse(err) => fmt::Display::fmt(err, f),
+            Self::Status(status) => write!(f, "Unexpected client registration status {status}"),
+            Self::Redirect { url, code } => {
+                write!(
+                    f,
+                    "Unexpected redirection {code} to {}",
+                    HttpUrlLog(url.as_str())
+                )
+            }
+        }
+    }
+}
+
+impl Error for Oauth20ClientRegisterError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::SerializeParams(err) => Some(err),
+            Self::SendHttpRegister(err) => err.source(),
+            Self::ParseHttpResponse(err) => err.source(),
+            Self::Status(_) | Self::Redirect { .. } => None,
+        }
+    }
+}
+
+impl From<HttpSendError> for Oauth20ClientRegisterError {
+    fn from(err: HttpSendError) -> Self {
+        Self::SendHttpRegister(err)
+    }
+}
+
+impl From<serde_json::Error> for Oauth20ClientRegisterError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::ParseHttpResponse(err)
+    }
 }
 
 impl fmt::Debug for Oauth20ClientRegisterError {

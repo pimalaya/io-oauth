@@ -46,10 +46,10 @@ The authorization request and the code exchange SHALL carry an optional list of 
 The crate SHALL generate a high-entropy code verifier of caller-chosen size, clamped to the 43 to 128 unreserved characters RFC 7636 section 4.1 allows, 43 by default, and derive the challenge under `plain` or `S256`, the latter being the base64url-encoded SHA-256 of the verifier. The verifier SHALL hold exactly the clamped number of characters. A verifier built from bytes or parsed from a string SHALL be refused unless it holds 43 to 128 unreserved characters.
 
 ### Requirement: Random characters
-The CSRF state and the PKCE code verifier SHALL draw each character independently and uniformly from the 66 unreserved characters out of the OS random source, rejecting the random bytes that would favour some characters, so characters may repeat. A failing OS random source SHALL panic, since generation returns no error.
+The generators of the CSRF state and the PKCE code verifier, under the `std` feature only, SHALL draw each character independently and uniformly from the 66 unreserved characters out of the OS random source, rejecting the random bytes that would favour some characters, so characters may repeat. A failing OS random source SHALL panic, since generation returns no error.
 
 ### Requirement: Caller-supplied randomness
-The state and the code verifier SHALL each be buildable without the `client` feature from 32 random bytes the caller drew, base64url-encoded into 43 characters, the recipe of RFC 7636 section 4.1. A caller that cannot afford the generator's panic SHALL be able to draw the bytes itself and handle the failure.
+The state and the code verifier SHALL each be buildable under no feature from 32 random bytes the caller drew, base64url-encoded into 43 characters, the recipe of RFC 7636 section 4.1. A caller that cannot afford the generator's panic SHALL be able to draw the bytes itself and handle the failure.
 
 #### Scenario: Verifier longer than its alphabet
 - GIVEN a caller asking for a 128-character code verifier

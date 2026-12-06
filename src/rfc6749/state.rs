@@ -14,9 +14,8 @@ use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error, Visitor},
 };
-use thiserror::Error as ThisError;
 
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 use crate::{random::random_chars, rfc7636::pkce::UNRESERVED};
 
 // NOTE: VSCHAR = %x20-7E
@@ -43,7 +42,7 @@ impl Oauth20State {
     /// Generates a random state of `size` unreserved bytes.
     ///
     /// Panics when the OS random source fails.
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     pub fn new(size: u8) -> Self {
         let random = random_chars(&UNRESERVED, size as usize);
         Self(SecretBox::from(random))
@@ -80,7 +79,7 @@ impl PartialEq for Oauth20State {
     }
 }
 
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 impl Default for Oauth20State {
     /// Generates a random state of 32 unreserved bytes.
     ///
@@ -110,15 +109,24 @@ impl TryFrom<&[u8]> for Oauth20State {
 }
 
 /// Errors returned when building a state out of bytes.
-#[derive(Clone, Debug, Eq, PartialEq, ThisError)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Oauth20StateError {
     /// The state holds no byte.
-    #[error("Invalid empty state")]
     Empty,
     /// The state holds a byte outside the VSCHAR set.
-    #[error("Invalid state byte 0x{0:x}")]
     InvalidByte(u8),
 }
+
+impl fmt::Display for Oauth20StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("Invalid empty state"),
+            Self::InvalidByte(byte) => write!(f, "Invalid state byte 0x{byte:x}"),
+        }
+    }
+}
+
+impl core::error::Error for Oauth20StateError {}
 
 impl Serialize for Oauth20State {
     // SAFETY: exposes the random state
@@ -159,7 +167,7 @@ mod tests {
     use crate::rfc6749::state::*;
 
     /// Longer than the 66-character alphabet, so characters repeat.
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     #[test]
     fn a_255_byte_state_holds_255_unreserved_bytes() {
         let state = Oauth20State::new(255);
@@ -168,7 +176,7 @@ mod tests {
         assert!(state.expose().iter().all(|b| UNRESERVED.contains(b)));
     }
 
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     #[test]
     fn the_default_state_holds_32_unreserved_bytes() {
         let state = Oauth20State::default();
