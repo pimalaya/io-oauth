@@ -1,3 +1,5 @@
+//! # Authorization response
+//!
 //! Authorization response (RFC 6749 section 4.1.2).
 //!
 //! Parses the redirected URL back into an authorization code or an
@@ -15,6 +17,38 @@ use serde::{
 use url::Url;
 
 use crate::rfc6749::state::Oauth20State;
+
+/// Errors returned by [`Oauth20AuthParams::validate`].
+#[derive(Debug)]
+pub enum Oauth20AuthParamsValidationError<'a> {
+    /// The authorization server returned an error response.
+    Server(Oauth20AuthErrorParams<'a>),
+    /// A state was expected in the response but none was returned.
+    StateMissing,
+    /// The state returned by the server does not match the expected
+    /// one (CSRF mismatch).
+    StateMismatch,
+    /// The response names another issuer than the expected one (mix-up).
+    IssuerMismatch(Cow<'a, str>),
+}
+
+impl fmt::Display for Oauth20AuthParamsValidationError<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Server(params) => write!(f, "Authorization error: {params}"),
+            Self::StateMissing => f.write_str("Authorization state missing from response"),
+            Self::StateMismatch => f.write_str("Authorization state mismatch"),
+            Self::IssuerMismatch(iss) => {
+                write!(
+                    f,
+                    "Authorization response issued by `{iss}`, not by the expected server"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for Oauth20AuthParamsValidationError<'_> {}
 
 /// The parsed authorization response: an authorization code, or an error.
 pub enum Oauth20AuthParams<'a> {
@@ -62,38 +96,6 @@ impl<'a> Oauth20AuthParams<'a> {
         }
     }
 }
-
-/// Errors returned by [`Oauth20AuthParams::validate`].
-#[derive(Debug)]
-pub enum Oauth20AuthParamsValidationError<'a> {
-    /// The authorization server returned an error response.
-    Server(Oauth20AuthErrorParams<'a>),
-    /// A state was expected in the response but none was returned.
-    StateMissing,
-    /// The state returned by the server does not match the expected
-    /// one (CSRF mismatch).
-    StateMismatch,
-    /// The response names another issuer than the expected one (mix-up).
-    IssuerMismatch(Cow<'a, str>),
-}
-
-impl fmt::Display for Oauth20AuthParamsValidationError<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Server(params) => write!(f, "Authorization error: {params}"),
-            Self::StateMissing => f.write_str("Authorization state missing from response"),
-            Self::StateMismatch => f.write_str("Authorization state mismatch"),
-            Self::IssuerMismatch(iss) => {
-                write!(
-                    f,
-                    "Authorization response issued by `{iss}`, not by the expected server"
-                )
-            }
-        }
-    }
-}
-
-impl core::error::Error for Oauth20AuthParamsValidationError<'_> {}
 
 impl<'a> From<&'a Url> for Oauth20AuthParams<'a> {
     fn from(url: &'a Url) -> Self {
@@ -230,57 +232,4 @@ pub enum Oauth20AuthErrorCode {
     /// Any unregistered code, kept for provider-specific extensions.
     #[serde(other)]
     Unknown,
-}
-
-#[cfg(test)]
-mod tests {
-    use url::Url;
-
-    use crate::rfc6749::{auth_response::*, state::Oauth20State};
-
-    const ISSUER: Option<&str> = Some("https://as.test");
-
-    fn redirected(query: &str) -> Url {
-        let mut url = Url::parse("http://127.0.0.1/cb").unwrap();
-        url.set_query(Some(query));
-        url
-    }
-
-    #[test]
-    fn a_response_naming_the_expected_issuer_returns_the_code() {
-        let url = redirected("code=c&state=s&iss=https%3A%2F%2Fas.test");
-        let state = Oauth20State::try_from(&b"s"[..]).unwrap();
-        let validated = Oauth20AuthParams::from(&url).validate(Some(&state), ISSUER);
-
-        assert_eq!(validated.unwrap(), "c");
-    }
-
-    #[test]
-    fn a_response_naming_no_issuer_returns_the_code() {
-        let url = redirected("code=c&state=s");
-        let state = Oauth20State::try_from(&b"s"[..]).unwrap();
-        let validated = Oauth20AuthParams::from(&url).validate(Some(&state), ISSUER);
-
-        assert_eq!(validated.unwrap(), "c");
-    }
-
-    #[test]
-    fn a_response_naming_another_issuer_is_refused() {
-        let url = redirected("code=c&state=s&iss=https%3A%2F%2Fevil.test");
-        let state = Oauth20State::try_from(&b"s"[..]).unwrap();
-        let validated = Oauth20AuthParams::from(&url).validate(Some(&state), ISSUER);
-
-        assert!(matches!(
-            validated,
-            Err(Oauth20AuthParamsValidationError::IssuerMismatch(iss)) if iss == "https://evil.test"
-        ));
-    }
-
-    #[test]
-    fn an_issuer_is_not_checked_without_an_expected_one() {
-        let url = redirected("code=c&iss=https%3A%2F%2Fevil.test");
-        let validated = Oauth20AuthParams::from(&url).validate(None, None);
-
-        assert_eq!(validated.unwrap(), "c");
-    }
 }

@@ -1,3 +1,5 @@
+//! # JWT client authentication
+//!
 //! JWT client authentication on the client credentials grant
 //! (RFC 7523 section 2.2).
 //!
@@ -241,91 +243,5 @@ impl<'a> Oauth20JwtBearerClientCredentialsRequestParams<'a> {
     /// Exposes the client assertion.
     pub fn to_body(&self) -> Vec<u8> {
         self.to_serializer().finish().into_bytes()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{string::String, vec};
-
-    use crate::{
-        rfc7523::client_auth::*,
-        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
-    };
-
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        let send = post("https://example.test/token");
-
-        let params = Oauth20JwtBearerClientCredentialsRequestParams {
-            client_id: None,
-            scope: Default::default(),
-            client_assertion: "aaa.bbb.ccc".into(),
-        };
-
-        let coroutine = oauth20_jwt_bearer_client_credentials_request(IO, send, params);
-        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
-
-        assert!(matches!(
-            result,
-            Err(Oauth20JwtBearerClientCredentialsRequestError::Status(503))
-        ));
-    }
-
-    #[test]
-    fn a_redirect_shows_no_secret() {
-        let (result, logs) = logged(|| {
-            let send = post(SECRET_URL);
-
-            let params = Oauth20JwtBearerClientCredentialsRequestParams {
-                client_id: None,
-                scope: Default::default(),
-                client_assertion: "aaa.bbb.ccc".into(),
-            };
-
-            let coroutine = oauth20_jwt_bearer_client_credentials_request(IO, send, params);
-            script(coroutine, secret_redirect()).output
-        });
-
-        let Err(err @ Oauth20JwtBearerClientCredentialsRequestError::Redirect { .. }) = result
-        else {
-            panic!("expected a redirect, got {result:?}");
-        };
-
-        assert_redirect_redacted(&err, &logs);
-    }
-
-    #[test]
-    fn params_serialize_to_form_body() {
-        let params = Oauth20JwtBearerClientCredentialsRequestParams {
-            client_id: Some("app-id".into()),
-            scope: ["https://graph.microsoft.com/.default".into()].into(),
-            client_assertion: "aaa.bbb.ccc".into(),
-        };
-
-        assert_eq!(
-            String::from_utf8(params.to_body()).unwrap(),
-            "grant_type=client_credentials\
-             &client_id=app-id\
-             &scope=https%3A%2F%2Fgraph.microsoft.com%2F.default\
-             &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer\
-             &client_assertion=aaa.bbb.ccc"
-        );
-    }
-
-    #[test]
-    fn params_serialize_without_empty_fields() {
-        let params = Oauth20JwtBearerClientCredentialsRequestParams {
-            client_id: None,
-            scope: Default::default(),
-            client_assertion: "aaa.bbb.ccc".into(),
-        };
-
-        assert_eq!(
-            String::from_utf8(params.to_body()).unwrap(),
-            "grant_type=client_credentials\
-             &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer\
-             &client_assertion=aaa.bbb.ccc"
-        );
     }
 }

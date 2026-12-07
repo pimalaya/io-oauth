@@ -1,3 +1,5 @@
+//! # JWT bearer client credentials
+//!
 //! JWT bearer client credentials example (RFC 7523 section 2.2).
 //!
 //! Runs the client credentials grant authenticated by a signed JWT
@@ -30,7 +32,7 @@ use std::{
 
 use base64_codec::codec::Base64Codec;
 use io_oauth::{
-    client::{Oauth20Client, Oauth20ClientStd},
+    client::{Oauth20Client, std::Oauth20ClientStd},
     rfc7523::{assertion::*, client_auth::*},
 };
 use pimalaya_stream::net::NetHost;

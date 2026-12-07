@@ -22,6 +22,8 @@ The client SHALL expose one method per OAuth exchange: authorization code exchan
 ### Requirement: Crate-root home
 The client SHALL live at the crate root rather than under an RFC module, since it spans them. A future OAuth version would add its own client alongside, unified behind a version-agnostic wrapper only once one exists.
 
+The `client` module SHALL be split by concern, with no re-export: `client` keeps the trait pair, `IO` and `oauth20_post`; `client::error` holds `Oauth20ClientError`; `client::std` (`std` feature) the std client `Oauth20ClientStd`; `client::redirect` (`std` feature) the redirect listener, `oauth20_redirect_await` and `oauth20_redirect_await_on`. A client of another runtime would come as its own submodule beside `client::std`.
+
 ### Requirement: Device polling loop
 `Oauth20ClientStd::device_access_token_await` SHALL run the device access token wait coroutine (see "The wait is a coroutine" in device-grant) over a private vocabulary holding `HttpSend`, `TimeNow` and `TimeSleep`: the exchange answered by its `HttpClientStd`, the clock and the sleeps by pimalaya-stream's `TimeHost`, the client's public `time` field. The default host sleeps each interval to its end; a `TimeHost::interruptible` one SHALL end the wait with `Oauth20ClientError::DeviceAccessTokenAwaitInterrupted` once its flag is raised. `Oauth20ClientError` SHALL convert the wait's error: a failed poll is `DeviceAccessTokenRequest`, the expiry `DeviceCodeExpired`, the interruption `DeviceAccessTokenAwaitInterrupted`, whose source is `TimeInterrupted`.
 

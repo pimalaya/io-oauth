@@ -1,3 +1,5 @@
+//! # Access token refresh
+//!
 //! Access token refresh (RFC 6749 section 6).
 //!
 //! Trades a refresh token for a fresh access token against the token
@@ -225,44 +227,5 @@ impl<'a> Oauth20AccessTokenRefreshParams<'a> {
     /// Exposes the client secret and the refresh token.
     pub fn to_body(&self) -> Vec<u8> {
         self.to_serializer().finish().into_bytes()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use crate::{
-        rfc6749::refresh_access_token::*,
-        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
-    };
-
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        let send = post("https://example.test/token");
-        let params = Oauth20AccessTokenRefreshParams::new("client", "token");
-        let coroutine = oauth20_access_token_refresh(IO, send, params);
-        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
-
-        assert!(matches!(
-            result,
-            Err(Oauth20AccessTokenRefreshError::Status(503))
-        ));
-    }
-
-    #[test]
-    fn a_redirect_shows_no_secret() {
-        let (result, logs) = logged(|| {
-            let send = post(SECRET_URL);
-            let params = Oauth20AccessTokenRefreshParams::new("client", "token");
-            let coroutine = oauth20_access_token_refresh(IO, send, params);
-            script(coroutine, secret_redirect()).output
-        });
-
-        let Err(err @ Oauth20AccessTokenRefreshError::Redirect { .. }) = result else {
-            panic!("expected a redirect, got {result:?}");
-        };
-
-        assert_redirect_redacted(&err, &logs);
     }
 }

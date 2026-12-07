@@ -1,3 +1,5 @@
+//! # CSRF state
+//!
 //! Opaque state value used for CSRF protection (RFC 6749 section
 //! 10.12).
 //!
@@ -27,6 +29,26 @@ const VSCHAR: [u8; 95] = [
     0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F,
     0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E,
 ];
+
+/// Errors returned when building a state out of bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Oauth20StateError {
+    /// The state holds no byte.
+    Empty,
+    /// The state holds a byte outside the VSCHAR set.
+    InvalidByte(u8),
+}
+
+impl fmt::Display for Oauth20StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("Invalid empty state"),
+            Self::InvalidByte(byte) => write!(f, "Invalid state byte 0x{byte:x}"),
+        }
+    }
+}
+
+impl core::error::Error for Oauth20StateError {}
 
 /// The value used to prevent CSRF attacks.
 ///
@@ -108,26 +130,6 @@ impl TryFrom<&[u8]> for Oauth20State {
     }
 }
 
-/// Errors returned when building a state out of bytes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Oauth20StateError {
-    /// The state holds no byte.
-    Empty,
-    /// The state holds a byte outside the VSCHAR set.
-    InvalidByte(u8),
-}
-
-impl fmt::Display for Oauth20StateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => f.write_str("Invalid empty state"),
-            Self::InvalidByte(byte) => write!(f, "Invalid state byte 0x{byte:x}"),
-        }
-    }
-}
-
-impl core::error::Error for Oauth20StateError {}
-
 impl Serialize for Oauth20State {
     // SAFETY: exposes the random state
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -157,62 +159,5 @@ impl<'de> Visitor<'de> for StateVisitor {
 
     fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
         Oauth20State::try_from(bytes).map_err(E::custom)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde::de::value::{Error, StrDeserializer};
-
-    use crate::rfc6749::state::*;
-
-    /// Longer than the 66-character alphabet, so characters repeat.
-    #[cfg(feature = "std")]
-    #[test]
-    fn a_255_byte_state_holds_255_unreserved_bytes() {
-        let state = Oauth20State::new(255);
-
-        assert_eq!(state.expose().len(), 255);
-        assert!(state.expose().iter().all(|b| UNRESERVED.contains(b)));
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn the_default_state_holds_32_unreserved_bytes() {
-        let state = Oauth20State::default();
-
-        assert_eq!(state.expose().len(), 32);
-        assert!(state.expose().iter().all(|b| UNRESERVED.contains(b)));
-    }
-
-    #[test]
-    fn an_empty_state_does_not_deserialize() {
-        let state = Oauth20State::deserialize(StrDeserializer::<Error>::new(""));
-        assert!(state.is_err());
-    }
-
-    #[test]
-    fn a_state_is_one_or_more_vschar_bytes() {
-        assert_eq!(
-            Oauth20State::try_from(&b""[..]),
-            Err(Oauth20StateError::Empty)
-        );
-        assert_eq!(
-            Oauth20State::try_from(&b"a\nb"[..]),
-            Err(Oauth20StateError::InvalidByte(b'\n'))
-        );
-        assert_eq!(
-            Oauth20State::try_from(&b"a b"[..]).unwrap().expose(),
-            b"a b"
-        );
-    }
-
-    #[test]
-    fn entropy_becomes_43_base64url_bytes() {
-        let state = Oauth20State::from_entropy(&[0xFB; 32]);
-        assert_eq!(
-            state.expose(),
-            "-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s".as_bytes()
-        );
     }
 }

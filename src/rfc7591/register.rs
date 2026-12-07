@@ -1,3 +1,5 @@
+//! # Client registration
+//!
 //! Client registration request and response (RFC 7591 section 3).
 //!
 //! Registers a client dynamically against the registration endpoint
@@ -56,6 +58,94 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::send::{Oauth20SendError, oauth20_redirect_debug, oauth20_send, oauth20_send_body};
+
+/// Errors that can occur during the coroutine progression.
+pub enum Oauth20ClientRegisterError {
+    /// The client metadata could not be serialized.
+    SerializeParams(serde_json::Error),
+    /// The HTTP request could not be sent.
+    SendHttpRegister(HttpSendError),
+    /// The HTTP response could not be parsed.
+    ParseHttpResponse(serde_json::Error),
+    /// The server answered an error status without an OAuth error body.
+    Status(u16),
+    /// The server answered with an unexpected redirection.
+    Redirect {
+        /// The redirection target URL.
+        url: Url,
+        /// The redirection HTTP status code.
+        code: u16,
+    },
+}
+
+impl fmt::Display for Oauth20ClientRegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SerializeParams(_) => {
+                f.write_str("Serialize OAuth 2.0 client registration params")
+            }
+            Self::SendHttpRegister(err) => fmt::Display::fmt(err, f),
+            Self::ParseHttpResponse(err) => fmt::Display::fmt(err, f),
+            Self::Status(status) => write!(f, "Unexpected client registration status {status}"),
+            Self::Redirect { url, code } => {
+                write!(
+                    f,
+                    "Unexpected redirection {code} to {}",
+                    HttpUrlLog(url.as_str())
+                )
+            }
+        }
+    }
+}
+
+impl Error for Oauth20ClientRegisterError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::SerializeParams(err) => Some(err),
+            Self::SendHttpRegister(err) => err.source(),
+            Self::ParseHttpResponse(err) => err.source(),
+            Self::Status(_) | Self::Redirect { .. } => None,
+        }
+    }
+}
+
+impl From<HttpSendError> for Oauth20ClientRegisterError {
+    fn from(err: HttpSendError) -> Self {
+        Self::SendHttpRegister(err)
+    }
+}
+
+impl From<serde_json::Error> for Oauth20ClientRegisterError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::ParseHttpResponse(err)
+    }
+}
+
+impl fmt::Debug for Oauth20ClientRegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SerializeParams(inner) => f.debug_tuple("SerializeParams").field(inner).finish(),
+            Self::SendHttpRegister(inner) => {
+                f.debug_tuple("SendHttpRegister").field(inner).finish()
+            }
+            Self::ParseHttpResponse(inner) => {
+                f.debug_tuple("ParseHttpResponse").field(inner).finish()
+            }
+            Self::Status(inner) => f.debug_tuple("Status").field(inner).finish(),
+            Self::Redirect { url, code } => oauth20_redirect_debug(f, url, *code),
+        }
+    }
+}
+
+impl Oauth20SendError for Oauth20ClientRegisterError {
+    fn status(code: u16) -> Self {
+        Self::Status(code)
+    }
+
+    fn redirect(url: Url, code: u16) -> Self {
+        Self::Redirect { url, code }
+    }
+}
 
 /// The registration response: client information, or error params.
 ///
@@ -181,94 +271,6 @@ pub enum Oauth20ClientRegisterErrorCode {
     Unknown,
 }
 
-/// Errors that can occur during the coroutine progression.
-pub enum Oauth20ClientRegisterError {
-    /// The client metadata could not be serialized.
-    SerializeParams(serde_json::Error),
-    /// The HTTP request could not be sent.
-    SendHttpRegister(HttpSendError),
-    /// The HTTP response could not be parsed.
-    ParseHttpResponse(serde_json::Error),
-    /// The server answered an error status without an OAuth error body.
-    Status(u16),
-    /// The server answered with an unexpected redirection.
-    Redirect {
-        /// The redirection target URL.
-        url: Url,
-        /// The redirection HTTP status code.
-        code: u16,
-    },
-}
-
-impl fmt::Display for Oauth20ClientRegisterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SerializeParams(_) => {
-                f.write_str("Serialize OAuth 2.0 client registration params")
-            }
-            Self::SendHttpRegister(err) => fmt::Display::fmt(err, f),
-            Self::ParseHttpResponse(err) => fmt::Display::fmt(err, f),
-            Self::Status(status) => write!(f, "Unexpected client registration status {status}"),
-            Self::Redirect { url, code } => {
-                write!(
-                    f,
-                    "Unexpected redirection {code} to {}",
-                    HttpUrlLog(url.as_str())
-                )
-            }
-        }
-    }
-}
-
-impl Error for Oauth20ClientRegisterError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::SerializeParams(err) => Some(err),
-            Self::SendHttpRegister(err) => err.source(),
-            Self::ParseHttpResponse(err) => err.source(),
-            Self::Status(_) | Self::Redirect { .. } => None,
-        }
-    }
-}
-
-impl From<HttpSendError> for Oauth20ClientRegisterError {
-    fn from(err: HttpSendError) -> Self {
-        Self::SendHttpRegister(err)
-    }
-}
-
-impl From<serde_json::Error> for Oauth20ClientRegisterError {
-    fn from(err: serde_json::Error) -> Self {
-        Self::ParseHttpResponse(err)
-    }
-}
-
-impl fmt::Debug for Oauth20ClientRegisterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SerializeParams(inner) => f.debug_tuple("SerializeParams").field(inner).finish(),
-            Self::SendHttpRegister(inner) => {
-                f.debug_tuple("SendHttpRegister").field(inner).finish()
-            }
-            Self::ParseHttpResponse(inner) => {
-                f.debug_tuple("ParseHttpResponse").field(inner).finish()
-            }
-            Self::Status(inner) => f.debug_tuple("Status").field(inner).finish(),
-            Self::Redirect { url, code } => oauth20_redirect_debug(f, url, *code),
-        }
-    }
-}
-
-impl Oauth20SendError for Oauth20ClientRegisterError {
-    fn status(code: u16) -> Self {
-        Self::Status(code)
-    }
-
-    fn redirect(url: Url, code: u16) -> Self {
-        Self::Redirect { url, code }
-    }
-}
-
 /// Registers a client dynamically.
 ///
 /// `send` carries the request to the registration endpoint (advertised by
@@ -307,112 +309,5 @@ pub fn oauth20_client_register<V: Yields<HttpSend>>(
             )?)),
             Err(params) => Ok(Err(params)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{string::String, vec};
-
-    use crate::{
-        rfc7591::register::*,
-        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
-    };
-
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        let send = post("https://example.test/register");
-        let params = Oauth20ClientRegisterParams::default();
-        let coroutine = oauth20_client_register(IO, send, &params);
-        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
-
-        assert!(matches!(
-            result,
-            Err(Oauth20ClientRegisterError::Status(503))
-        ));
-    }
-
-    #[test]
-    fn a_redirect_shows_no_secret() {
-        let (result, logs) = logged(|| {
-            let send = post(SECRET_URL);
-            let params = &Oauth20ClientRegisterParams::default();
-            let coroutine = oauth20_client_register(IO, send, params);
-            script(coroutine, secret_redirect()).output
-        });
-
-        let Err(err @ Oauth20ClientRegisterError::Redirect { .. }) = result else {
-            panic!("expected a redirect, got {result:?}");
-        };
-
-        assert_redirect_redacted(&err, &logs);
-    }
-
-    #[test]
-    fn params_are_posted_as_json() {
-        let send = post("https://example.test/register");
-        let params = Oauth20ClientRegisterParams {
-            client_name: Some(String::from("Cardamum")),
-            ..Default::default()
-        };
-
-        let coroutine = oauth20_client_register(IO, send, &params);
-        let created = r#"{"client_id":"abc"}"#;
-        let run = script(
-            coroutine,
-            vec![crate::script::send(201, created.as_bytes())],
-        );
-        let result = &run.output;
-
-        let Ok(Ok(client)) = result else {
-            panic!("expected the client information, got {result:?}");
-        };
-
-        let request = run.requests()[0];
-        assert_eq!(client.client_id, "abc");
-        let json = String::from("application/json");
-        let content_type = (String::from("Content-Type"), json.clone());
-        assert!(request.headers.contains(&content_type));
-        assert!(request.headers.contains(&(String::from("Accept"), json)));
-        assert_eq!(request.body, br#"{"client_name":"Cardamum"}"#);
-    }
-
-    #[test]
-    fn params_serialize_without_empty_fields() {
-        let params = Oauth20ClientRegisterParams {
-            redirect_uris: vec![String::from("http://127.0.0.1/redirect")],
-            token_endpoint_auth_method: Some(String::from("none")),
-            grant_types: vec![
-                String::from("authorization_code"),
-                String::from("refresh_token"),
-            ],
-            client_name: Some(String::from("Cardamum")),
-            ..Default::default()
-        };
-
-        let json = serde_json::to_string(&params).unwrap();
-        assert!(json.contains(r#""token_endpoint_auth_method":"none""#));
-        assert!(!json.contains("software_id"));
-        assert!(!json.contains("response_types"));
-    }
-
-    #[test]
-    fn responses_parse_both_outcomes() {
-        let created = br#"{"client_id": "abc", "client_id_issued_at": 1720000000}"#;
-        let client = Oauth20ClientInformation::try_from(created.as_slice()).unwrap();
-        assert_eq!(client.client_id, "abc");
-        assert!(client.client_secret.is_none());
-
-        let rejected =
-            br#"{"error": "invalid_redirect_uri", "error_description": "loopback only"}"#;
-        let err = Oauth20ClientRegisterErrorParams::try_from(rejected.as_slice()).unwrap();
-        assert_eq!(
-            err.error,
-            Oauth20ClientRegisterErrorCode::InvalidRedirectUri
-        );
-
-        let unknown = br#"{"error": "not_in_the_registry"}"#;
-        let err = Oauth20ClientRegisterErrorParams::try_from(unknown.as_slice()).unwrap();
-        assert_eq!(err.error, Oauth20ClientRegisterErrorCode::Unknown);
     }
 }

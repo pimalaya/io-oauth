@@ -1,3 +1,5 @@
+//! # Client credentials grant
+//!
 //! Client credentials grant (RFC 6749 section 4.4).
 //!
 //! Requests an access token with the client's own credentials, for
@@ -57,50 +59,6 @@ use crate::{
         oauth20_token_send,
     },
 };
-
-/// The client credentials grant request parameters.
-///
-/// The client is authenticated by the token endpoint (typically an HTTP Basic
-/// `Authorization` header), so the body only carries the grant type and scope.
-///
-/// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-4.4.2>
-#[derive(Debug, Default)]
-pub struct Oauth20ClientCredentialsRequestParams<'a> {
-    /// The scope of the access request.
-    ///
-    /// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-3.3>
-    pub scope: BTreeSet<Cow<'a, str>>,
-}
-
-impl<'a> Oauth20ClientCredentialsRequestParams<'a> {
-    /// Serializes the params into the form-urlencoded request body.
-    pub fn to_serializer(&self) -> Serializer<'a, String> {
-        let mut serializer = Serializer::new(String::new());
-
-        serializer.append_pair("grant_type", "client_credentials");
-
-        if !self.scope.is_empty() {
-            let mut scope = String::new();
-            let mut glue = "";
-
-            for token in &self.scope {
-                scope.push_str(glue);
-                scope.push_str(token);
-                glue = " ";
-            }
-
-            serializer.append_pair("scope", &scope);
-        }
-
-        serializer
-    }
-}
-
-impl fmt::Display for Oauth20ClientCredentialsRequestParams<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_serializer().finish())
-    }
-}
 
 /// Errors that can occur during the coroutine progression.
 pub enum Oauth20ClientCredentialsRequestError {
@@ -181,6 +139,50 @@ impl Oauth20SendError for Oauth20ClientCredentialsRequestError {
     }
 }
 
+/// The client credentials grant request parameters.
+///
+/// The client is authenticated by the token endpoint (typically an HTTP Basic
+/// `Authorization` header), so the body only carries the grant type and scope.
+///
+/// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-4.4.2>
+#[derive(Debug, Default)]
+pub struct Oauth20ClientCredentialsRequestParams<'a> {
+    /// The scope of the access request.
+    ///
+    /// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-3.3>
+    pub scope: BTreeSet<Cow<'a, str>>,
+}
+
+impl<'a> Oauth20ClientCredentialsRequestParams<'a> {
+    /// Serializes the params into the form-urlencoded request body.
+    pub fn to_serializer(&self) -> Serializer<'a, String> {
+        let mut serializer = Serializer::new(String::new());
+
+        serializer.append_pair("grant_type", "client_credentials");
+
+        if !self.scope.is_empty() {
+            let mut scope = String::new();
+            let mut glue = "";
+
+            for token in &self.scope {
+                scope.push_str(glue);
+                scope.push_str(token);
+                glue = " ";
+            }
+
+            serializer.append_pair("scope", &scope);
+        }
+
+        serializer
+    }
+}
+
+impl fmt::Display for Oauth20ClientCredentialsRequestParams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_serializer().finish())
+    }
+}
+
 /// Requests an access token with the client credentials grant.
 ///
 /// `send` carries the request to the token endpoint, the client
@@ -201,43 +203,4 @@ pub fn oauth20_client_credentials_request<V: Yields<HttpSend>>(
     let body = params.to_string().into_bytes();
     let send = oauth20_send_body(send, OAUTH20_FORM, body);
     oauth20_token_send(io, send, "client credentials")
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use crate::{
-        rfc6749::client_credentials::*,
-        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
-    };
-
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        let send = post("https://example.test/token");
-        let params = Oauth20ClientCredentialsRequestParams::default();
-        let coroutine = oauth20_client_credentials_request(IO, send, params);
-        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
-
-        assert!(matches!(
-            result,
-            Err(Oauth20ClientCredentialsRequestError::Status(503))
-        ));
-    }
-
-    #[test]
-    fn a_redirect_shows_no_secret() {
-        let (result, logs) = logged(|| {
-            let send = post(SECRET_URL);
-            let params = Oauth20ClientCredentialsRequestParams::default();
-            let coroutine = oauth20_client_credentials_request(IO, send, params);
-            script(coroutine, secret_redirect()).output
-        });
-
-        let Err(err @ Oauth20ClientCredentialsRequestError::Redirect { .. }) = result else {
-            panic!("expected a redirect, got {result:?}");
-        };
-
-        assert_redirect_redacted(&err, &logs);
-    }
 }

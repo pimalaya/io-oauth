@@ -200,7 +200,5 @@ pub mod rfc7636;
 #[cfg(feature = "client")]
 #[cfg_attr(docsrs, doc(cfg(feature = "client")))]
 pub mod rfc8628;
-#[cfg(all(test, feature = "client"))]
-mod script;
 #[cfg(feature = "client")]
 mod send;

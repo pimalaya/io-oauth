@@ -1,3 +1,5 @@
+//! # Device authorization grant
+//!
 //! Device authorization grant example (RFC 8628).
 //!
 //! Requests a device and user code pair, shows the user where to enter
@@ -13,7 +15,7 @@ use std::{
 };
 
 use io_oauth::{
-    client::{Oauth20Client, Oauth20ClientStd},
+    client::{Oauth20Client, std::Oauth20ClientStd},
     rfc8628::auth::*,
 };
 use pimalaya_stream::net::NetHost;

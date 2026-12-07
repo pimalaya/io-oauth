@@ -1,15 +1,17 @@
-//! Scripted hosts for tests, of the shape every HTTP crate of the family
-//! shares.
+//! # Scripted hosts
 //!
-//! [`script`] answers each request a coroutine over io-http's [`Http`]
-//! vocabulary asks with the next canned reply, of its kind, and keeps what
-//! was asked in a [`Run`]. [`script_timed`] does the same for a coroutine
-//! asking the time too, over a clock no test waits on. [`layer`] runs a
-//! coroutine through io-http's layer over a host answering no network
-//! request, for the exchanges the layer refuses before any connection.
-//! [`logged`] captures the lines a test logs, and
+//! Hosts running the coroutines of the tests with no socket, of the shape
+//! every HTTP crate of the family shares. [`script`] answers each request
+//! over io-http's [`Http`] vocabulary with the next canned reply, of its
+//! kind, and keeps what was asked in a [`Run`]; [`script_timed`] does the
+//! same for a coroutine asking the time too, over a clock no test waits on.
+//!
+//! [`layer`] runs a coroutine through io-http's layer over a host answering
+//! no network request. [`logged`] captures the lines a test logs, and
 //! [`assert_redirect_redacted`] checks that a redirect to a URL holding
 //! secrets shows none of them.
+
+#![allow(dead_code)]
 
 use core::{cell::RefCell, error::Error, future::Future, pin::pin, time::Duration};
 
@@ -37,20 +39,32 @@ use log::{LevelFilter, Log, Metadata, Record};
 use url::Url;
 
 /// The vocabulary token the coroutines under test run with.
-pub(crate) const IO: Io<Http> = Io::new();
+pub const IO: Io<Http> = Io::new();
 
-/// A `POST` to `url`, with the default profile and body bound.
-pub(crate) fn post(url: &str) -> HttpSendParams {
-    HttpSendParams::new(HttpRequest {
-        method: String::from("POST"),
-        url: Url::parse(url).unwrap(),
-        headers: Vec::new(),
-        body: Vec::new(),
-    })
+/// The vocabulary token the coroutines asking the time run with.
+pub const TIMED_IO: Io<Timed> = Io::new();
+
+/// An endpoint holding a userinfo and a token in its query.
+pub const SECRET_URL: &str = "https://alice:hunter2@example.test/token?token=s3cr3t";
+
+/// The secrets of [`SECRET_URL`] and [`secret_redirect`].
+const SECRETS: [&str; 4] = ["alice", "hunter2", "s3cr3t", "frag"];
+
+vocab! {
+    Timed, TimedYield, TimedOutput {
+        Send(HttpSend),
+        Now(TimeNow),
+        Sleep(TimeSleep),
+    }
+}
+
+std::thread_local! {
+    /// The log lines of the running thread, captured by [`logged`].
+    static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What a scripted run gave.
-pub(crate) struct Run<T> {
+pub struct Run<T> {
     /// The output of the coroutine.
     pub output: T,
     /// The requests the coroutine asked, in order.
@@ -77,6 +91,41 @@ impl<T> Run<T> {
     }
 }
 
+/// What a scripted run over [`Timed`] gave.
+pub struct TimedRun<T> {
+    /// The output of the coroutine.
+    pub output: T,
+    /// The requests sent with `HttpSend`, in order.
+    pub requests: Vec<HttpRequest>,
+    /// The sleeps asked, in order, the interrupted one included.
+    pub sleeps: Vec<Duration>,
+}
+
+/// The logger [`logged`] installs, keeping each line in [`LINES`].
+struct Capture;
+
+impl Log for Capture {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        LINES.with_borrow_mut(|lines| lines.push(record.args().to_string()));
+    }
+
+    fn flush(&self) {}
+}
+
+/// A `POST` to `url`, with the default profile and body bound.
+pub fn post(url: &str) -> HttpSendParams {
+    HttpSendParams::new(HttpRequest {
+        method: String::from("POST"),
+        url: Url::parse(url).unwrap(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    })
+}
+
 /// Runs `coroutine` against `replies`, each request answered with the next
 /// reply, of its kind, then checks every reply was asked.
 ///
@@ -84,7 +133,7 @@ impl<T> Run<T> {
 /// what the coroutine proposed, as io-http's layer answers it, the reply
 /// left for the next request: a test scripts a host's decision with a
 /// `RedirectDecide` reply only when it decides otherwise.
-pub(crate) fn script<F: Future>(coroutine: F, replies: Vec<HttpOutput<'static>>) -> Run<F::Output> {
+pub fn script<F: Future>(coroutine: F, replies: Vec<HttpOutput<'static>>) -> Run<F::Output> {
     let coroutine = pin!(coroutine);
     let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBufferNone::default());
     let mut replies = replies.into_iter().peekable();
@@ -128,28 +177,28 @@ pub(crate) fn script<F: Future>(coroutine: F, replies: Vec<HttpOutput<'static>>)
 }
 
 /// A reply to `HttpSend`: a response of `status` carrying `body`.
-pub(crate) fn send(status: u16, body: &[u8]) -> HttpOutput<'static> {
+pub fn send(status: u16, body: &[u8]) -> HttpOutput<'static> {
     HttpOutput::Send(Ok(response(status, &[], body)))
 }
 
 /// A reply to `HttpSend`: a 200 response carrying `body`.
-pub(crate) fn ok(body: &[u8]) -> HttpOutput<'static> {
+pub fn ok(body: &[u8]) -> HttpOutput<'static> {
     send(200, body)
 }
 
 /// A reply to `HttpSend`: the exchange failed with `err`.
-pub(crate) fn fail(err: HttpSendError) -> HttpOutput<'static> {
+pub fn fail(err: HttpSendError) -> HttpOutput<'static> {
     HttpOutput::Send(Err(err))
 }
 
 /// A reply to `HttpSend`: a response of `status` carrying `headers` and no
 /// body.
-pub(crate) fn send_with(status: u16, headers: &[(&str, &str)]) -> HttpOutput<'static> {
+pub fn send_with(status: u16, headers: &[(&str, &str)]) -> HttpOutput<'static> {
     HttpOutput::Send(Ok(response(status, headers, b"")))
 }
 
 /// A response of `status` carrying `headers` and `body`.
-pub(crate) fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> HttpResponse {
+pub fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> HttpResponse {
     HttpResponse {
         status: HttpStatusCode(status),
         version: "HTTP/1.1".into(),
@@ -162,7 +211,7 @@ pub(crate) fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Ht
 }
 
 /// `request` as it goes on the wire in HTTP/1.1.
-pub(crate) fn wire(request: &HttpRequest) -> String {
+pub fn wire(request: &HttpRequest) -> String {
     let bytes = request.to_http_11_vec().expect("serialisable request");
     String::from_utf8(bytes).expect("UTF-8 request")
 }
@@ -188,34 +237,13 @@ fn kind(reply: Option<&HttpOutput<'static>>) -> &'static str {
     }
 }
 
-vocab! {
-    Timed, TimedYield, TimedOutput {
-        Send(HttpSend),
-        Now(TimeNow),
-        Sleep(TimeSleep),
-    }
-}
-
-/// The vocabulary token the coroutines asking the time run with.
-pub(crate) const TIMED_IO: Io<Timed> = Io::new();
-
-/// What a scripted run over [`Timed`] gave.
-pub(crate) struct TimedRun<T> {
-    /// The output of the coroutine.
-    pub output: T,
-    /// The requests sent with `HttpSend`, in order.
-    pub requests: Vec<HttpRequest>,
-    /// The sleeps asked, in order, the interrupted one included.
-    pub sleeps: Vec<Duration>,
-}
-
 /// Runs `coroutine` against `replies`, each `HttpSend` answered with the
 /// next one, then checks every reply was asked.
 ///
 /// The clock starts at zero and moves by the sleeps asked alone, none
 /// slept for real. The sleep of rank `interrupt` is answered
 /// [`TimeInterrupted`], the clock left where it was.
-pub(crate) fn script_timed<F: Future>(
+pub fn script_timed<F: Future>(
     coroutine: F,
     replies: Vec<HttpOutput<'static>>,
     interrupt: Option<usize>,
@@ -268,7 +296,7 @@ pub(crate) fn script_timed<F: Future>(
 
 /// Runs `coroutine` through io-http's layer over a host answering no
 /// network request.
-pub(crate) fn layer<F: Future>(coroutine: F) -> F::Output {
+pub fn layer<F: Future>(coroutine: F) -> F::Output {
     let inner = pin!(coroutine);
     let mut layer = HttpLayer::default();
     let outer = pin!(http_layer(Io::<Net>::new(), inner, &mut layer));
@@ -281,15 +309,9 @@ pub(crate) fn layer<F: Future>(coroutine: F) -> F::Output {
     }
 }
 
-/// An endpoint holding a userinfo and a token in its query.
-pub(crate) const SECRET_URL: &str = "https://alice:hunter2@example.test/token?token=s3cr3t";
-
-/// The secrets of [`SECRET_URL`] and [`secret_redirect`].
-const SECRETS: [&str; 4] = ["alice", "hunter2", "s3cr3t", "frag"];
-
 /// A redirect to a URL holding a userinfo, a token in its query and a
 /// fragment.
-pub(crate) fn secret_redirect() -> Vec<HttpOutput<'static>> {
+pub fn secret_redirect() -> Vec<HttpOutput<'static>> {
     let location = "https://alice:hunter2@other.test/x?token=s3cr3t#frag";
     vec![send_with(302, &[("Location", location)])]
 }
@@ -298,7 +320,7 @@ pub(crate) fn secret_redirect() -> Vec<HttpOutput<'static>> {
 /// and answered [`secret_redirect`], shows the redirect target in its
 /// `Display` and its `Debug` with no secret, and that `logs` holds the
 /// request URL with no secret either.
-pub(crate) fn assert_redirect_redacted(err: &impl Error, logs: &str) {
+pub fn assert_redirect_redacted(err: &impl Error, logs: &str) {
     let display = err.to_string();
     let debug = format!("{err:?}");
     let target = "https://[REDACTED]@other.test/x?token=[REDACTED]";
@@ -314,29 +336,9 @@ pub(crate) fn assert_redirect_redacted(err: &impl Error, logs: &str) {
     }
 }
 
-std::thread_local! {
-    /// The log lines of the running thread, captured by [`logged`].
-    static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The logger [`logged`] installs, keeping each line in [`LINES`].
-struct Capture;
-
-impl Log for Capture {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &Record<'_>) {
-        LINES.with_borrow_mut(|lines| lines.push(record.args().to_string()));
-    }
-
-    fn flush(&self) {}
-}
-
 /// Runs `f`, and gives its output and the lines it logged on this thread,
 /// at every level.
-pub(crate) fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
+pub fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
     let _ = log::set_logger(&Capture);
     log::set_max_level(LevelFilter::Trace);
     LINES.with_borrow_mut(Vec::clear);

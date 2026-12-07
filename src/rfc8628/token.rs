@@ -1,3 +1,5 @@
+//! # Device access token request
+//!
 //! Device access token request and response (RFC 8628 sections 3.4
 //! and 3.5).
 //!
@@ -221,99 +223,5 @@ impl<'a> Oauth20DeviceAccessTokenRequestParams<'a> {
     /// Exposes the device code.
     pub fn to_body(&self) -> Vec<u8> {
         self.to_serializer().finish().into_bytes()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use core::time::Duration;
-
-    use alloc::vec;
-
-    use crate::{
-        rfc8628::token::*,
-        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
-    };
-
-    fn poll(
-        status: u16,
-        body: &str,
-    ) -> Result<Oauth20AccessTokenResponse, Oauth20DeviceAccessTokenRequestError> {
-        let send = post("https://example.test/token");
-
-        let params = Oauth20DeviceAccessTokenRequestParams {
-            client_id: "client".into(),
-            device_code: "device".into(),
-        };
-
-        let coroutine = oauth20_device_access_token_request(IO, send, params);
-        script(
-            coroutine,
-            vec![crate::script::send(status, body.as_bytes())],
-        )
-        .output
-    }
-
-    fn next(body: &str, interval: Duration) -> Option<Duration> {
-        let Ok(Err(err)) = poll(400, body) else {
-            panic!("expected an error response");
-        };
-
-        err.device_poll_interval(interval)
-    }
-
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        assert!(matches!(
-            poll(503, ""),
-            Err(Oauth20DeviceAccessTokenRequestError::Status(503))
-        ));
-    }
-
-    #[test]
-    fn a_redirect_shows_no_secret() {
-        let (result, logs) = logged(|| {
-            let send = post(SECRET_URL);
-
-            let params = Oauth20DeviceAccessTokenRequestParams {
-                client_id: "client".into(),
-                device_code: "device".into(),
-            };
-
-            let coroutine = oauth20_device_access_token_request(IO, send, params);
-            script(coroutine, secret_redirect()).output
-        });
-
-        let Err(err @ Oauth20DeviceAccessTokenRequestError::Redirect { .. }) = result else {
-            panic!("expected a redirect, got {result:?}");
-        };
-
-        assert_redirect_redacted(&err, &logs);
-    }
-
-    #[test]
-    fn a_pending_authorization_polls_again_at_the_same_pace() {
-        let body = r#"{"error":"authorization_pending"}"#;
-        let interval = Duration::from_secs(5);
-        assert_eq!(next(body, interval), Some(interval));
-    }
-
-    #[test]
-    fn a_slow_down_raises_the_interval_by_five_seconds() {
-        let body = r#"{"error":"slow_down"}"#;
-        let next = next(body, Duration::from_secs(5));
-        assert_eq!(next, Some(Duration::from_secs(10)));
-    }
-
-    #[test]
-    fn a_slow_down_at_the_largest_interval_does_not_panic() {
-        let body = r#"{"error":"slow_down"}"#;
-        assert_eq!(next(body, Duration::MAX), Some(Duration::MAX));
-    }
-
-    #[test]
-    fn a_denied_authorization_stops_the_polling() {
-        let body = r#"{"error":"access_denied"}"#;
-        assert_eq!(next(body, Duration::from_secs(5)), None);
     }
 }

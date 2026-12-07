@@ -1,3 +1,5 @@
+//! # Access token issuance
+//!
 //! Access token issuance (RFC 6749 section 5).
 //!
 //! The token endpoint response shared by every grant: the issued
@@ -50,75 +52,6 @@ pub struct Oauth20AccessTokenSuccessParams {
     /// expires_in` against their own clock.
     #[serde(default)]
     pub issued_at: Option<u64>,
-}
-
-/// Parses an HTTP IMF-fixdate into Unix epoch seconds (UTC).
-///
-/// Format: `Sun, 06 Nov 1994 08:49:37 GMT` (29 ASCII bytes); returns `None` on
-/// any structural deviation, on a day zero and on a date before the epoch.
-/// Does not check that the day-of-month is legal for the month/year, relying
-/// on origin servers to send well-formed dates.
-pub fn parse_http_date(s: &str) -> Option<u64> {
-    let b = s.as_bytes();
-
-    if b.len() != 29 || &b[26..29] != b"GMT" {
-        return None;
-    }
-
-    let day = parse_2_digits(&b[5..7])? as i64;
-
-    if day == 0 {
-        return None;
-    }
-
-    let month: i64 = match &b[8..11] {
-        b"Jan" => 1,
-        b"Feb" => 2,
-        b"Mar" => 3,
-        b"Apr" => 4,
-        b"May" => 5,
-        b"Jun" => 6,
-        b"Jul" => 7,
-        b"Aug" => 8,
-        b"Sep" => 9,
-        b"Oct" => 10,
-        b"Nov" => 11,
-        b"Dec" => 12,
-        _ => return None,
-    };
-    let year = parse_4_digits(&b[12..16])? as i64;
-    let hour = parse_2_digits(&b[17..19])? as i64;
-    let min = parse_2_digits(&b[20..22])? as i64;
-    let sec = parse_2_digits(&b[23..25])? as i64;
-
-    // NOTE: Howard Hinnant's days_from_civil algorithm; treats March as the
-    // first month so the leap day lands at the end of the year.
-    let (y, m) = if month <= 2 {
-        (year - 1, month + 9)
-    } else {
-        (year, month - 3)
-    };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * m + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days_from_epoch = era * 146097 + doe - 719468;
-    let secs_from_epoch = days_from_epoch * 86400 + hour * 3600 + min * 60 + sec;
-
-    u64::try_from(secs_from_epoch).ok()
-}
-
-fn parse_2_digits(b: &[u8]) -> Option<u32> {
-    let a = (b[0] as u32).wrapping_sub(b'0' as u32);
-    let c = (b[1] as u32).wrapping_sub(b'0' as u32);
-    if a > 9 || c > 9 {
-        return None;
-    }
-    Some(a * 10 + c)
-}
-
-fn parse_4_digits(b: &[u8]) -> Option<u32> {
-    Some(parse_2_digits(&b[0..2])? * 100 + parse_2_digits(&b[2..4])?)
 }
 
 /// Serializes success params into JSON string.
@@ -249,37 +182,71 @@ fn serialize_opt_secret_string<S: Serializer>(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::rfc6749::issue_access_token::*;
+/// Parses an HTTP IMF-fixdate into Unix epoch seconds (UTC).
+///
+/// Format: `Sun, 06 Nov 1994 08:49:37 GMT` (29 ASCII bytes); returns `None` on
+/// any structural deviation, on a day zero and on a date before the epoch.
+/// Does not check that the day-of-month is legal for the month/year, relying
+/// on origin servers to send well-formed dates.
+pub fn parse_http_date(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
 
-    #[test]
-    fn http_date_returns_epoch_seconds() {
-        let date = parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT");
-        assert_eq!(date, Some(784111777));
+    if b.len() != 29 || &b[26..29] != b"GMT" {
+        return None;
     }
 
-    #[test]
-    fn http_date_at_the_epoch_returns_zero() {
-        let date = parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT");
-        assert_eq!(date, Some(0));
+    let day = parse_2_digits(&b[5..7])? as i64;
+
+    if day == 0 {
+        return None;
     }
 
-    #[test]
-    fn http_date_before_the_epoch_returns_none() {
-        let date = parse_http_date("Wed, 31 Dec 1969 23:59:59 GMT");
-        assert_eq!(date, None);
-    }
+    let month: i64 = match &b[8..11] {
+        b"Jan" => 1,
+        b"Feb" => 2,
+        b"Mar" => 3,
+        b"Apr" => 4,
+        b"May" => 5,
+        b"Jun" => 6,
+        b"Jul" => 7,
+        b"Aug" => 8,
+        b"Sep" => 9,
+        b"Oct" => 10,
+        b"Nov" => 11,
+        b"Dec" => 12,
+        _ => return None,
+    };
+    let year = parse_4_digits(&b[12..16])? as i64;
+    let hour = parse_2_digits(&b[17..19])? as i64;
+    let min = parse_2_digits(&b[20..22])? as i64;
+    let sec = parse_2_digits(&b[23..25])? as i64;
 
-    #[test]
-    fn http_date_in_year_zero_returns_none() {
-        let date = parse_http_date("Sat, 01 Jan 0000 00:00:00 GMT");
-        assert_eq!(date, None);
-    }
+    // NOTE: Howard Hinnant's days_from_civil algorithm; treats March as the
+    // first month so the leap day lands at the end of the year.
+    let (y, m) = if month <= 2 {
+        (year - 1, month + 9)
+    } else {
+        (year, month - 3)
+    };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days_from_epoch = era * 146097 + doe - 719468;
+    let secs_from_epoch = days_from_epoch * 86400 + hour * 3600 + min * 60 + sec;
 
-    #[test]
-    fn http_date_with_day_zero_returns_none() {
-        let date = parse_http_date("Sat, 00 Mar 2026 00:00:00 GMT");
-        assert_eq!(date, None);
+    u64::try_from(secs_from_epoch).ok()
+}
+
+fn parse_2_digits(b: &[u8]) -> Option<u32> {
+    let a = (b[0] as u32).wrapping_sub(b'0' as u32);
+    let c = (b[1] as u32).wrapping_sub(b'0' as u32);
+    if a > 9 || c > 9 {
+        return None;
     }
+    Some(a * 10 + c)
+}
+
+fn parse_4_digits(b: &[u8]) -> Option<u32> {
+    Some(parse_2_digits(&b[0..2])? * 100 + parse_2_digits(&b[2..4])?)
 }

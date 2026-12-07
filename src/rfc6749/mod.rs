@@ -1,3 +1,5 @@
+//! # RFC 6749
+//!
 //! OAuth 2.0 Authorization Framework (RFC 6749).
 //!
 //! The authorization code grant, the client credentials grant, and

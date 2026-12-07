@@ -1,3 +1,5 @@
+//! # JWT bearer authorization grant
+//!
 //! JWT bearer authorization grant (RFC 7523 section 2.1).
 //!
 //! Exchanges a signed JWT assertion for an access token with
@@ -67,59 +69,6 @@ use crate::{
         oauth20_token_send,
     },
 };
-
-/// The JWT bearer grant request parameters.
-///
-/// The assertion is the grant: no client secret nor other client
-/// authentication rides along. The optional `scope` request parameter
-/// stays available for providers reading scopes from the body;
-/// Google ignores it and reads the `scope` claim instead.
-///
-/// Refs: <https://datatracker.ietf.org/doc/html/rfc7523#section-2.1>
-#[derive(Debug)]
-pub struct Oauth20JwtBearerGrantRequestParams<'a> {
-    /// The compact JWS assertion used as the authorization grant.
-    pub assertion: SecretString,
-    /// The scope of the access request.
-    ///
-    /// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-3.3>
-    pub scope: BTreeSet<Cow<'a, str>>,
-}
-
-impl<'a> Oauth20JwtBearerGrantRequestParams<'a> {
-    /// Serializes the params into the form-urlencoded request body.
-    ///
-    /// Exposes the assertion.
-    pub fn to_serializer(&self) -> Serializer<'a, String> {
-        let mut serializer = Serializer::new(String::new());
-
-        serializer.append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer");
-
-        if !self.scope.is_empty() {
-            let mut scope = String::new();
-            let mut glue = "";
-
-            for token in &self.scope {
-                scope.push_str(glue);
-                scope.push_str(token);
-                glue = " ";
-            }
-
-            serializer.append_pair("scope", &scope);
-        }
-
-        serializer.append_pair("assertion", self.assertion.expose_secret());
-
-        serializer
-    }
-
-    /// Builds the form-urlencoded request body.
-    ///
-    /// Exposes the assertion.
-    pub fn to_body(&self) -> Vec<u8> {
-        self.to_serializer().finish().into_bytes()
-    }
-}
 
 /// Errors that can occur during the coroutine progression.
 pub enum Oauth20JwtBearerGrantRequestError {
@@ -200,6 +149,59 @@ impl Oauth20SendError for Oauth20JwtBearerGrantRequestError {
     }
 }
 
+/// The JWT bearer grant request parameters.
+///
+/// The assertion is the grant: no client secret nor other client
+/// authentication rides along. The optional `scope` request parameter
+/// stays available for providers reading scopes from the body;
+/// Google ignores it and reads the `scope` claim instead.
+///
+/// Refs: <https://datatracker.ietf.org/doc/html/rfc7523#section-2.1>
+#[derive(Debug)]
+pub struct Oauth20JwtBearerGrantRequestParams<'a> {
+    /// The compact JWS assertion used as the authorization grant.
+    pub assertion: SecretString,
+    /// The scope of the access request.
+    ///
+    /// Refs: <https://datatracker.ietf.org/doc/html/rfc6749#section-3.3>
+    pub scope: BTreeSet<Cow<'a, str>>,
+}
+
+impl<'a> Oauth20JwtBearerGrantRequestParams<'a> {
+    /// Serializes the params into the form-urlencoded request body.
+    ///
+    /// Exposes the assertion.
+    pub fn to_serializer(&self) -> Serializer<'a, String> {
+        let mut serializer = Serializer::new(String::new());
+
+        serializer.append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer");
+
+        if !self.scope.is_empty() {
+            let mut scope = String::new();
+            let mut glue = "";
+
+            for token in &self.scope {
+                scope.push_str(glue);
+                scope.push_str(token);
+                glue = " ";
+            }
+
+            serializer.append_pair("scope", &scope);
+        }
+
+        serializer.append_pair("assertion", self.assertion.expose_secret());
+
+        serializer
+    }
+
+    /// Builds the form-urlencoded request body.
+    ///
+    /// Exposes the assertion.
+    pub fn to_body(&self) -> Vec<u8> {
+        self.to_serializer().finish().into_bytes()
+    }
+}
+
 /// Requests an access token with the JWT bearer authorization grant.
 ///
 /// `send` carries the request to the token endpoint: the form body and its
@@ -219,82 +221,4 @@ pub fn oauth20_jwt_bearer_grant_request<V: Yields<HttpSend>>(
 
     let send = oauth20_send_body(send, OAUTH20_FORM, params.to_body());
     oauth20_token_send(io, send, "JWT bearer grant")
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{string::String, vec};
-
-    use crate::{
-        rfc7523::auth_grant::*,
-        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
-    };
-
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        let send = post("https://example.test/token");
-
-        let params = Oauth20JwtBearerGrantRequestParams {
-            assertion: "aaa.bbb.ccc".into(),
-            scope: Default::default(),
-        };
-
-        let coroutine = oauth20_jwt_bearer_grant_request(IO, send, params);
-        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
-
-        assert!(matches!(
-            result,
-            Err(Oauth20JwtBearerGrantRequestError::Status(503))
-        ));
-    }
-
-    #[test]
-    fn a_redirect_shows_no_secret() {
-        let (result, logs) = logged(|| {
-            let send = post(SECRET_URL);
-
-            let params = Oauth20JwtBearerGrantRequestParams {
-                assertion: "aaa.bbb.ccc".into(),
-                scope: Default::default(),
-            };
-
-            let coroutine = oauth20_jwt_bearer_grant_request(IO, send, params);
-            script(coroutine, secret_redirect()).output
-        });
-
-        let Err(err @ Oauth20JwtBearerGrantRequestError::Redirect { .. }) = result else {
-            panic!("expected a redirect, got {result:?}");
-        };
-
-        assert_redirect_redacted(&err, &logs);
-    }
-
-    #[test]
-    fn params_serialize_to_form_body() {
-        let params = Oauth20JwtBearerGrantRequestParams {
-            assertion: "aaa.bbb.ccc".into(),
-            scope: ["https://mail.google.com/".into()].into(),
-        };
-
-        assert_eq!(
-            String::from_utf8(params.to_body()).unwrap(),
-            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer\
-             &scope=https%3A%2F%2Fmail.google.com%2F\
-             &assertion=aaa.bbb.ccc"
-        );
-    }
-
-    #[test]
-    fn params_serialize_without_empty_scope() {
-        let params = Oauth20JwtBearerGrantRequestParams {
-            assertion: "aaa.bbb.ccc".into(),
-            scope: Default::default(),
-        };
-
-        assert_eq!(
-            String::from_utf8(params.to_body()).unwrap(),
-            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer\
-             &assertion=aaa.bbb.ccc"
-        );
-    }
 }

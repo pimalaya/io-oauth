@@ -1,3 +1,5 @@
+//! # Authorization code grant
+//!
 //! Authorization code grant example (RFC 6749 section 4.1).
 //!
 //! Builds the authorization URL the user browses to, reads back the
@@ -15,7 +17,7 @@ use std::{
 };
 
 use io_oauth::{
-    client::{Oauth20Client, Oauth20ClientStd},
+    client::{Oauth20Client, std::Oauth20ClientStd},
     rfc6749::{
         access_token_request::*, auth_request::Oauth20AuthRequestParams,
         auth_response::Oauth20AuthParams, state::Oauth20State,

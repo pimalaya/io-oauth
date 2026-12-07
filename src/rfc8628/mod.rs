@@ -1,3 +1,5 @@
+//! # RFC 8628
+//!
 //! OAuth 2.0 Device Authorization Grant (RFC 8628).
 //!
 //! The user-code flow for hosts without a browser: request a device

@@ -1,3 +1,5 @@
+//! # Device authorization request
+//!
 //! Device authorization request and response (RFC 8628 sections 3.1
 //! and 3.2).
 //!
@@ -68,12 +70,6 @@ use crate::{
 const LIFETIME_MAX: Duration = Duration::from_secs(60 * 60);
 const POLL_INTERVAL_MIN: Duration = Duration::from_secs(1);
 const POLL_INTERVAL_MAX: Duration = Duration::from_secs(60);
-
-/// The device authorization response: success params, or error params.
-///
-/// Refs: <https://datatracker.ietf.org/doc/html/rfc8628#section-3.2>
-pub type Oauth20DeviceAuthResponse =
-    Result<Oauth20DeviceAuthSuccessParams, Oauth20AccessTokenErrorParams>;
 
 /// Errors that can occur during the coroutine progression.
 pub enum Oauth20DeviceAuthRequestError {
@@ -153,6 +149,12 @@ impl Oauth20SendError for Oauth20DeviceAuthRequestError {
         Self::Redirect { url, code }
     }
 }
+
+/// The device authorization response: success params, or error params.
+///
+/// Refs: <https://datatracker.ietf.org/doc/html/rfc8628#section-3.2>
+pub type Oauth20DeviceAuthResponse =
+    Result<Oauth20DeviceAuthSuccessParams, Oauth20AccessTokenErrorParams>;
 
 /// Requests a device and user code pair.
 ///
@@ -280,85 +282,4 @@ impl fmt::Display for Oauth20DeviceAuthRequestParams<'_> {
 
 fn default_interval() -> usize {
     5
-}
-
-#[cfg(test)]
-mod tests {
-    use core::time::Duration;
-
-    use alloc::{format, vec};
-
-    use crate::{
-        rfc8628::auth::*,
-        script::{IO, SECRET_URL, assert_redirect_redacted, logged, post, script, secret_redirect},
-    };
-
-    #[test]
-    fn an_error_status_without_oauth_body_returns_its_status() {
-        let send = post("https://example.test/device");
-
-        let params = Oauth20DeviceAuthRequestParams {
-            client_id: "client".into(),
-            scope: Default::default(),
-        };
-
-        let coroutine = oauth20_device_auth_request(IO, send, params);
-        let result = script(coroutine, vec![crate::script::send(503, b"")]).output;
-
-        assert!(matches!(
-            result,
-            Err(Oauth20DeviceAuthRequestError::Status(503))
-        ));
-    }
-
-    #[test]
-    fn a_redirect_shows_no_secret() {
-        let (result, logs) = logged(|| {
-            let send = post(SECRET_URL);
-
-            let params = Oauth20DeviceAuthRequestParams {
-                client_id: "client".into(),
-                scope: Default::default(),
-            };
-
-            let coroutine = oauth20_device_auth_request(IO, send, params);
-            script(coroutine, secret_redirect()).output
-        });
-
-        let Err(err @ Oauth20DeviceAuthRequestError::Redirect { .. }) = result else {
-            panic!("expected a redirect, got {result:?}");
-        };
-
-        assert_redirect_redacted(&err, &logs);
-    }
-
-    fn params(expires_in: u64, interval: u64) -> Oauth20DeviceAuthSuccessParams {
-        let json = format!(
-            r#"{{"device_code":"d","user_code":"u","verification_uri":"https://example.test","expires_in":{expires_in},"interval":{interval}}}"#
-        );
-
-        Oauth20DeviceAuthSuccessParams::try_from(json.as_bytes()).unwrap()
-    }
-
-    #[test]
-    fn a_lifetime_and_interval_in_range_are_kept() {
-        let params = params(900, 5);
-
-        assert_eq!(params.lifetime(), Duration::from_secs(900));
-        assert_eq!(params.poll_interval(), Duration::from_secs(5));
-    }
-
-    #[test]
-    fn a_lifetime_and_interval_out_of_range_are_capped() {
-        let params = params(4_000_000_000, 4_000_000_000);
-
-        assert_eq!(params.lifetime(), Duration::from_secs(3600));
-        assert_eq!(params.poll_interval(), Duration::from_secs(60));
-    }
-
-    #[test]
-    fn a_zero_interval_waits_one_second() {
-        let params = params(900, 0);
-        assert_eq!(params.poll_interval(), Duration::from_secs(1));
-    }
 }

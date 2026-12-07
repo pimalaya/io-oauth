@@ -1,3 +1,5 @@
+//! # RFC 7591
+//!
 //! OAuth 2.0 Dynamic Client Registration (RFC 7591).
 //!
 //! Registers a client against an authorization server without any

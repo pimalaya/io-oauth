@@ -1,3 +1,5 @@
+//! # Random characters
+//!
 //! Random characters drawn from an alphabet.
 //!
 //! Generates the CSRF state and the PKCE code verifier out of the OS

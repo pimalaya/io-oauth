@@ -1,3 +1,5 @@
+//! # RFC 7523
+//!
 //! JWT profile for OAuth 2.0 client authentication and authorization
 //! grants (RFC 7523).
 //!

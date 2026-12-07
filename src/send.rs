@@ -1,3 +1,5 @@
+//! # Exchange send
+//!
 //! The exchange every coroutine shares.
 //!
 //! A coroutine posts one body through io-http's [`HttpSend`] and sorts the

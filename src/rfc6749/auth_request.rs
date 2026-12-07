@@ -1,3 +1,5 @@
+//! # Authorization request
+//!
 //! Authorization request (RFC 6749 section 4.1.1).
 //!
 //! Builds the authorization URL the end user browses to, opening the
@@ -120,67 +122,5 @@ impl Oauth20AuthRequestParams<'_> {
 
         drop(qm);
         url
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{
-        borrow::Cow,
-        collections::{BTreeMap, BTreeSet},
-        string::String,
-        vec,
-        vec::Vec,
-    };
-
-    use url::Url;
-
-    use crate::rfc6749::auth_request::*;
-
-    fn params(resource: Vec<Url>) -> Oauth20AuthRequestParams<'static> {
-        Oauth20AuthRequestParams {
-            client_id: Cow::Borrowed("client"),
-            redirect_uri: None,
-            scope: BTreeSet::new(),
-            state: None,
-            pkce_code_challenge: None,
-            resource,
-            extras: BTreeMap::new(),
-        }
-    }
-
-    fn resources_of(url: &Url) -> Vec<String> {
-        url.query_pairs()
-            .filter(|(k, _)| k == "resource")
-            .map(|(_, v)| v.into_owned())
-            .collect()
-    }
-
-    #[test]
-    fn every_resource_is_its_own_parameter() {
-        let endpoint = Url::parse("https://example.test/authorize").unwrap();
-        let params = params(vec![
-            Url::parse("https://api.example.test/jmap").unwrap(),
-            Url::parse("https://dav.example.test/").unwrap(),
-        ]);
-
-        assert_eq!(
-            resources_of(&params.build_url(&endpoint)),
-            ["https://api.example.test/jmap", "https://dav.example.test/"]
-        );
-    }
-
-    #[test]
-    fn a_resource_extra_replaces_the_typed_resources() {
-        let endpoint = Url::parse("https://example.test/authorize").unwrap();
-        let mut params = params(vec![Url::parse("https://typed.example.test/").unwrap()]);
-        params
-            .extras
-            .insert("resource".into(), "https://extra.example.test/".into());
-
-        assert_eq!(
-            resources_of(&params.build_url(&endpoint)),
-            ["https://extra.example.test/"]
-        );
     }
 }

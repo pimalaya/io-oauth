@@ -1,3 +1,5 @@
+//! # Client sources
+//!
 //! The ways a client obtains its registration, in preference order.
 
 /// The ways a client obtains its registration against an
@@ -21,28 +23,4 @@ pub enum Oauth20ClientSource {
     /// Register manually with the provider and configure the issued
     /// credentials by hand.
     Manual,
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::rfc7591::source::Oauth20ClientSource;
-
-    #[test]
-    fn client_sources_order_by_preference() {
-        let mut sources = [
-            Oauth20ClientSource::Manual,
-            Oauth20ClientSource::DynamicRegistration,
-            Oauth20ClientSource::PublicClient,
-        ];
-        sources.sort();
-
-        assert_eq!(
-            sources,
-            [
-                Oauth20ClientSource::DynamicRegistration,
-                Oauth20ClientSource::PublicClient,
-                Oauth20ClientSource::Manual,
-            ]
-        );
-    }
 }
