@@ -21,7 +21,7 @@ use alloc::{
 };
 
 use io_free::{
-    buffer::{ReadBuffer, ReadBuffers},
+    buffer::{ReadBufferNone, ReadBuffers},
     io::Io,
     net::Net,
     pump::{Pump, PumpState},
@@ -86,7 +86,7 @@ impl<T> Run<T> {
 /// `RedirectDecide` reply only when it decides otherwise.
 pub(crate) fn script<F: Future>(coroutine: F, replies: Vec<HttpOutput<'static>>) -> Run<F::Output> {
     let coroutine = pin!(coroutine);
-    let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+    let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBufferNone::default());
     let mut replies = replies.into_iter().peekable();
     let mut asked = Vec::new();
 
@@ -221,7 +221,7 @@ pub(crate) fn script_timed<F: Future>(
     interrupt: Option<usize>,
 ) -> TimedRun<F::Output> {
     let coroutine = pin!(coroutine);
-    let mut pump = Pump::<Timed, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+    let mut pump = Pump::<Timed, _, _>::new(coroutine, ReadBufferNone::default());
     let mut replies = replies.into_iter();
     let mut requests = Vec::new();
     let mut sleeps = Vec::new();

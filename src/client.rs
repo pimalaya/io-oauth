@@ -48,7 +48,7 @@ use std::{
 
 #[cfg(feature = "std")]
 use io_free::{
-    buffer::ReadBuffer,
+    buffer::ReadBufferNone,
     pump::{Pump, PumpState},
 };
 use io_free::{io::Io, time::TimeInterrupted};
@@ -828,7 +828,7 @@ impl Oauth20ClientStd {
 
         let io = Io::<Oauth20StdAwait>::new();
         let coroutine = pin!(oauth20_device_access_token_await(io, send, params));
-        let mut pump = Pump::<Oauth20StdAwait, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+        let mut pump = Pump::<Oauth20StdAwait, _, _>::new(coroutine, ReadBufferNone::default());
 
         loop {
             let (request, answer) = match pump.resume() {
@@ -1023,7 +1023,7 @@ mod tests {
     };
 
     use io_free::{
-        buffer::ReadBuffer,
+        buffer::ReadBufferNone,
         net::NetError,
         pump::{Pump, PumpState},
     };
@@ -1554,7 +1554,7 @@ mod tests {
             Oauth20ClientError: From<E>,
         {
             let coroutine = pin!(coroutine);
-            let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+            let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBufferNone::default());
 
             loop {
                 match pump.resume() {

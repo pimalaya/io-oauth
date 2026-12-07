@@ -84,7 +84,7 @@
 //! use std::pin::pin;
 //!
 //! use io_free::{
-//!     buffer::ReadBuffer,
+//!     buffer::ReadBufferNone,
 //!     io::Io,
 //!     pump::{Pump, PumpState},
 //! };
@@ -109,7 +109,8 @@
 //! let params = Oauth20AccessTokenRefreshParams::new("id", "token");
 //! let io = Io::<Http>::new();
 //! let coroutine = pin!(oauth20_access_token_refresh(io, send, params));
-//! let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+//! let mut pump =
+//!     Pump::<Http, _, _>::new(coroutine, ReadBufferNone::default());
 //!
 //! let response = loop {
 //!     match pump.resume() {
