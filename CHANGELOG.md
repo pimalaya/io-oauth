@@ -58,7 +58,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Changed `client::Oauth20ClientStd::device_access_token_await` to go on polling after a network failure of a poll.
 
   The interval doubles, up to one minute, until the device code lifetime (RFC 8628 section 3.5). A refusal still ends the wait.
-- Changed the `Host` header of the std client's requests to come from io-http, the port omitted when it is the scheme's default, instead of always `host:port`.
 - **BREAKING**: Wrote every error by hand: the crate no longer depends on thiserror, and no error message repeats the message of the error it wraps, which `source()` alone returns, so a caller prints the whole cause by walking the source chain. `Oauth20ClientRegisterError::SerializeParams`, `Oauth20JwtBearerKeyError` and `Oauth20JwtBearerSignError::{Serialize, Sign}` no longer print their cause; the send and parse variants and every `Oauth20ClientError` variant but `DeviceCodeExpired`, `UrlMissingHost` and `UrlMissingPort` stay transparent.
 - **BREAKING**: Moved the random generators from the `client` feature to `std`, with the getrandom dependency: `Oauth20State::new`, `Oauth20PkceCodeVerifier::new` and the `Default` of `Oauth20State`, `Oauth20PkceCodeVerifier` and `Oauth20PkceCodeChallenge`. Under `client` alone randomness is a parameter: build the state and the verifier with `from_entropy` from 32 bytes the application drew.
 - Raised the minimum supported Rust version from 1.89 to 1.92, the family's single MSRV, the threshold io-imap's and io-smtp's async clients need.

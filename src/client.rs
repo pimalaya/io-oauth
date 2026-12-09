@@ -39,7 +39,7 @@ use core::{fmt, future::Future, pin::pin};
 
 #[cfg(all(feature = "std", feature = "jwt-bearer"))]
 use alloc::string::ToString;
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 #[cfg(all(feature = "std", feature = "jwt-bearer"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -428,13 +428,21 @@ io_free::run_traits! {
 
 /// The `POST` an exchange sends to `endpoint`, with the default profile and
 /// body bound, and no client authentication.
+///
+/// Its `Host` names the port, the scheme's default included
+/// (`oauth2.example.org:443`), as io-oauth 0.8.0 sent it.
 pub fn oauth20_post(endpoint: &Url) -> HttpSendParams {
-    HttpSendParams::new(HttpRequest {
+    let host = endpoint.host_str().unwrap_or("");
+    let port = endpoint.port_or_known_default().unwrap_or(0);
+
+    let request = HttpRequest {
         method: String::from("POST"),
         url: endpoint.clone(),
         headers: Vec::new(),
         body: Vec::new(),
-    })
+    };
+
+    HttpSendParams::new(request.header("Host", format!("{host}:{port}")))
 }
 
 /// Runs `exchange`, a coroutine over [`Http`], inside io-http's layer on

@@ -253,6 +253,56 @@ fn a_registration_carries_no_client_credentials() {
     app.modules.net.done();
 }
 
+/// Every `POST`, a session's or a registration's, names its host with the
+/// scheme's default port, as io-oauth 0.8.0 did.
+#[test]
+fn each_post_names_its_host_with_the_default_port() {
+    let mut app = blocking::App::new(&());
+    let mut session = new_session("https://example.test/token");
+
+    app.modules.net.script([
+        Step::Connect(NetEndpoint::Tls {
+            host: "example.test".into(),
+            port: 443,
+            alpn: vec!["http/1.1".into()],
+        }),
+        Step::AnyWrite,
+        Step::Read(TOKEN),
+    ]);
+
+    let params = Oauth20AccessTokenRefreshParams::new("client", "r");
+    let refreshed = app.oauth20_access_token_refresh(&mut session, params);
+    assert!(matches!(refreshed, Ok(Ok(_))), "{refreshed:?}");
+
+    let [refresh] = &app.modules.net.written()[..] else {
+        panic!("expected one request");
+    };
+
+    let head = "POST /token HTTP/1.1\r\nHost: example.test:443\r\n";
+    assert!(refresh.starts_with(head), "{refresh}");
+
+    let mut app = blocking::App::new(&());
+    let mut session = new_session("http://example.test/token");
+
+    app.modules.net.script([
+        tcp(),
+        Step::AnyWrite,
+        Step::Read(b"HTTP/1.1 201 Created\r\nContent-Length: 22\r\n\r\n{\"client_id\":\"issued\"}"),
+    ]);
+
+    let endpoint: Url = "http://example.test/register".parse().unwrap();
+    let params = Oauth20ClientRegisterParams::default();
+    let registered = app.oauth20_client_register(&mut session, &endpoint, &params);
+    assert!(matches!(registered, Ok(Ok(_))), "{registered:?}");
+
+    let [register] = &app.modules.net.written()[..] else {
+        panic!("expected one request");
+    };
+
+    let head = "POST /register HTTP/1.1\r\nHost: example.test:80\r\n";
+    assert!(register.starts_with(head), "{register}");
+}
+
 /// The commands run as `Send` futures on an asynchronous catalogue, the
 /// registration posting none of the credentials the refresh carries.
 #[test]

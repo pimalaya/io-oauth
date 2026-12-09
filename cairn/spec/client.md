@@ -82,6 +82,14 @@ When the session holds a secret, it SHALL authenticate the token requests (every
 - WHEN it registers a client against a registration endpoint, blocking or as a future
 - THEN the registration request carries no `Authorization` header, while its token requests do
 
+### Requirement: The Host of every POST names its port
+Every request the commands post, built by `oauth20_post` (the session's `post` and a registration alike), SHALL carry `Host: {host}:{port}` as its first header, the port the URL's or else its scheme's default (`oauth2.example.org:443`), as io-oauth 0.8.0 sent it, so that io-http writes no `Host` of its own. A redirect being refused (see "A host never follows a redirect"), that header never reaches another origin.
+
+#### Scenario: A refresh and a registration
+- GIVEN a token endpoint `https://example.test/token` and a registration endpoint `http://example.test/register`
+- WHEN a session refreshes a token, then registers a client
+- THEN the refresh's head starts `POST /token HTTP/1.1` then `Host: example.test:443`, the registration's `POST /register HTTP/1.1` then `Host: example.test:80`
+
 ### Requirement: Clock and sleep confined here
 Reading the system clock SHALL happen in this layer only, in `Oauth20Session::jwt_bearer_assertion_sign` (`std` and `jwt-bearer` features), which fills the unset `aud`, `iat` and `exp` claims from the session's token endpoint and the current time over the clock-free assertion module. The sleeps and the monotonic clock of the device wait SHALL be the catalogue's time module's, asked by the coroutine: no coroutine holds a clock of its own.
 
