@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
       env: io_free_hosts::env::std;
       time: io_free_hosts::time::std;
   }
-  let mut app = App::new(&net_view);
+  let mut app = App::new(&config);
   let mut session = Oauth20Session::new(token_endpoint, client_id);
   let token = app.oauth20_access_token_refresh(&mut session, params)?;
   ```

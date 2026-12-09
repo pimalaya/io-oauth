@@ -12,6 +12,7 @@
 use std::{
     env,
     io::{Write, stdin, stdout},
+    sync::Arc,
 };
 
 use io_free_hosts::net::view::NetView;
@@ -26,6 +27,16 @@ io_free::app! {
     net: io_free_hosts::net::std;
     env: io_free_hosts::env::std;
     time: io_free_hosts::time::std;
+}
+
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
 }
 
 fn main() {
@@ -52,7 +63,7 @@ fn main() {
     };
 
     let view = NetView::default();
-    let mut app = App::new(&view);
+    let mut app = App::new(&Config(Arc::new(view)));
     let mut session = Oauth20Session::new(token_uri, client_id.as_str());
 
     let params = Oauth20DeviceAuthRequestParams {
