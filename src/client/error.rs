@@ -5,7 +5,7 @@
 
 use core::{error::Error, fmt};
 
-use alloc::{boxed::Box, string::String};
+use alloc::string::String;
 
 #[cfg(feature = "std")]
 use std::io;
@@ -33,7 +33,7 @@ use crate::{
     },
 };
 
-/// Errors returned by the client surfaces.
+/// Errors returned by the OAuth commands.
 ///
 /// Every variant but [`Self::DeviceCodeExpired`],
 /// [`Self::DeviceAccessTokenAwaitInterrupted`], [`Self::UrlMissingHost`]
@@ -70,20 +70,13 @@ pub enum Oauth20ClientError {
     TokenRevoke(Oauth20TokenRevokeError),
     /// The client registration failed.
     ClientRegister(Oauth20ClientRegisterError),
-    /// A bare HTTP exchange run on the client failed, such as io-http's
-    /// `http_send` probing an endpoint.
+    /// A bare HTTP exchange failed, such as io-http's `http_send` probing an
+    /// endpoint.
     HttpSend(HttpSendError),
     /// The redirect URI has no host.
     UrlMissingHost(String),
     /// The redirect URI has no port and no known default.
     UrlMissingPort(String),
-    /// The implementor's own transport failed.
-    ///
-    /// `Oauth20ClientStd` answers its network failures to the coroutine,
-    /// so they come back in the exchange's error; this variant is for
-    /// failures outside any coroutine, such as a JNI upcall or a
-    /// runtime-specific socket error.
-    Transport(Box<dyn Error + Send + Sync>),
 }
 
 impl Oauth20ClientError {
@@ -122,7 +115,6 @@ impl Oauth20ClientError {
             | Self::TokenRevoke(SendHttpRevoke(err))
             | Self::ClientRegister(SendHttpRegister(err))
             | Self::HttpSend(err) => err,
-            Self::Transport(err) => return http_send_error(err.as_ref()),
             _ => return None,
         };
 
@@ -155,7 +147,6 @@ impl fmt::Display for Oauth20ClientError {
             Self::HttpSend(err) => fmt::Display::fmt(err, f),
             Self::UrlMissingHost(url) => write!(f, "OAuth 2.0 URL `{url}` has no host"),
             Self::UrlMissingPort(url) => write!(f, "OAuth 2.0 URL `{url}` has no port"),
-            Self::Transport(err) => fmt::Display::fmt(err, f),
         }
     }
 }
@@ -178,7 +169,6 @@ impl Error for Oauth20ClientError {
             Self::TokenRevoke(err) => err.source(),
             Self::ClientRegister(err) => err.source(),
             Self::HttpSend(err) => err.source(),
-            Self::Transport(err) => err.source(),
             Self::DeviceCodeExpired | Self::UrlMissingHost(_) | Self::UrlMissingPort(_) => None,
         }
     }

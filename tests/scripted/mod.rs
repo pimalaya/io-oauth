@@ -10,8 +10,14 @@
 //! no network request. [`logged`] captures the lines a test logs, and
 //! [`assert_redirect_redacted`] checks that a redirect to a URL holding
 //! secrets shows none of them.
+//!
+//! [`net`] and [`time`] are modules for the test catalogues the commands
+//! run on.
 
 #![allow(dead_code)]
+
+pub mod net;
+pub mod time;
 
 use core::{cell::RefCell, error::Error, future::Future, pin::pin, time::Duration};
 

@@ -62,12 +62,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -491,18 +485,31 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=master#840cad1d32474b0dc03031ea3513a40468492d3c"
+
+[[package]]
+name = "io-free-hosts"
+version = "0.1.0"
+dependencies = [
+ "io-free",
+ "io-http",
+ "io-socks",
+ "log",
+ "native-tls",
+ "rustls",
+ "rustls-platform-verifier",
+ "secrecy",
+ "uds_windows",
+]
 
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#8e838502cfb11f3682e4382dff0bb7bf18f52e44"
 dependencies = [
  "base64-codec",
  "httparse",
  "io-free",
  "log",
- "pimalaya-stream",
+ "memchr",
  "secrecy",
  "url",
 ]
@@ -515,9 +522,9 @@ dependencies = [
  "env_logger",
  "getrandom 0.4.3",
  "io-free",
+ "io-free-hosts",
  "io-http",
  "log",
- "pimalaya-stream",
  "rsa",
  "secrecy",
  "serde",
@@ -528,11 +535,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "io-proxy"
-version = "0.3.0"
-source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#c30ace1f904314ff47946179b6b1f188d5d35924"
+name = "io-socks"
+version = "0.1.0"
 dependencies = [
- "base64-codec",
  "io-free",
  "log",
  "secrecy",
@@ -768,24 +773,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "pimalaya-stream"
-version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#f204308a3926049ab7270cb907726f9ce1cee745"
-dependencies = [
- "anyhow",
- "io-free",
- "io-proxy",
- "log",
- "native-tls",
- "percent-encoding",
- "rustls",
- "rustls-platform-verifier",
- "secrecy",
- "uds_windows",
- "url",
-]
 
 [[package]]
 name = "pkcs1"

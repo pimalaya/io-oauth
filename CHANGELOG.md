@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Added `client::Oauth20Run` and `client::Oauth20RunAsync`, io-free's runners extended with the OAuth exchanges by `run_traits!`, for any catalogue answering the network and time requests (`client::Oauth20Io`): an application declares its catalogue with `app!` (its net and time modules from io-free-hosts, say) and calls `oauth20_access_token_request`, `oauth20_access_token_refresh`, `oauth20_client_credentials_request`, `oauth20_jwt_bearer_grant_request`, `oauth20_jwt_bearer_client_credentials_request`, `oauth20_device_auth_request`, `oauth20_device_access_token_request`, `oauth20_device_access_token_await`, `oauth20_client_register` and `oauth20_token_revoke` on it. Each runs its coroutine inside io-http's layer and returns `Oauth20ClientError`; the async twin returns `Send` futures.
+- Added `client::Oauth20Session`, the no_std value lent to each command: the token endpoint, the client id, the client secret (sent as form-urlencoded HTTP Basic credentials by `Oauth20Session::post`), the network profile of every exchange and io-http's `HttpLayer` keeping the connections from command to command. `jwt_bearer_assertion_sign` moved onto it (`std` and `jwt-bearer` features).
+
+  ```rust
+  // before
+  let mut client = Oauth20ClientStd::new(NetHost::default(), token_endpoint, client_id);
+  let token = client.access_token_refresh(params)?;
+  // after
+  io_free::app! {
+      net: io_free_hosts::net::std;
+      env: io_free_hosts::env::std;
+      time: io_free_hosts::time::std;
+  }
+  let mut app = App::new(&net_view);
+  let mut session = Oauth20Session::new(token_endpoint, client_id);
+  let token = app.oauth20_access_token_refresh(&mut session, params)?;
+  ```
+
+### Removed
+
+- **BREAKING**: Removed the std client and the client traits, superseding the entries on them below: `client::std::Oauth20ClientStd`, `client::Oauth20Client`, `client::Oauth20ClientAsync`, the public `client::IO` and `Oauth20ClientError::Transport`. The library builds no host: the sockets, TLS, proxy, deadlines and clock belong to the application's catalogue. The redirect listener stays under `client::redirect` (`std` feature), and `client::oauth20_post` stays.
+- **BREAKING**: Removed the pimalaya-stream dependency: `std` now gates only the OS random source (getrandom) and the redirect listener, and no longer implies `client` nor pulls io-http's `std`, which is gone.
+
 ### Changed
 
 - **BREAKING**: Ported the coroutines onto [io-free](https://github.com/pimalaya/io-free) and io-http's exchange request. Every coroutine is now a function taking the vocabulary token (`Io<V>`, `V: Yields<HttpSend>`), the `HttpSendParams` of the request it posts and its params, returning a future that asks one `HttpSend` and completes with the response or its error, in place of a struct with `new` and `resume(Option<&[u8]>)` yielding `WantsRead` and `WantsWrite`: `Oauth20AccessTokenRequest::new(request, params)` is now `oauth20_access_token_request(io, HttpSendParams::new(request), params)`, and likewise `oauth20_access_token_refresh`, `oauth20_client_credentials_request`, `oauth20_jwt_bearer_grant_request`, `oauth20_jwt_bearer_client_credentials_request`, `oauth20_device_auth_request`, `oauth20_device_access_token_request`, `oauth20_client_register` and `oauth20_token_revoke`. The `Result`-suffixed enums are gone.

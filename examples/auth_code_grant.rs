@@ -4,7 +4,7 @@
 //!
 //! Builds the authorization URL the user browses to, reads back the
 //! redirected URL the user pastes, checks its state, then exchanges the
-//! code for an access token with the std client.
+//! code for an access token on an `app!` catalogue.
 //!
 //! Inputs come from the environment or interactive prompts: CLIENT_ID,
 //! REDIRECT_URI, SCOPE, AUTHORIZATION_URI and TOKEN_URI.
@@ -16,16 +16,22 @@ use std::{
     io::{Write, stdin, stdout},
 };
 
+use io_free_hosts::net::view::NetView;
 use io_oauth::{
-    client::{Oauth20Client, std::Oauth20ClientStd},
+    client::{Oauth20Run, Oauth20Session},
     rfc6749::{
         access_token_request::*, auth_request::Oauth20AuthRequestParams,
         auth_response::Oauth20AuthParams, state::Oauth20State,
     },
 };
-use pimalaya_stream::net::NetHost;
 use secrecy::ExposeSecret;
 use url::Url;
+
+io_free::app! {
+    net: io_free_hosts::net::std;
+    env: io_free_hosts::env::std;
+    time: io_free_hosts::time::std;
+}
 
 fn main() {
     env_logger::init();
@@ -84,7 +90,9 @@ fn main() {
         panic!("states mismatch");
     }
 
-    let mut client = Oauth20ClientStd::new(NetHost::default(), token_uri, client_id.as_str());
+    let view = NetView::default();
+    let mut app = App::new(&view);
+    let mut session = Oauth20Session::new(token_uri, client_id.as_str());
 
     let params = Oauth20AccessTokenRequestParams {
         code: response_params.code,
@@ -95,7 +103,10 @@ fn main() {
         resource: Vec::new(),
     };
 
-    match client.access_token_request(params).unwrap() {
+    match app
+        .oauth20_access_token_request(&mut session, params)
+        .unwrap()
+    {
         Ok(res) => {
             println!("access token: {:?}", res.access_token.expose_secret());
             println!();

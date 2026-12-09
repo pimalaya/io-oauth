@@ -15,7 +15,7 @@ The crate SHALL request a device and user code pair from the device authorizatio
 The response SHALL carry the device code, the user code, the verification URI, the codes lifetime and the minimum polling interval, defaulting to 5 seconds when the server sends none. The complete verification URI carrying the user code SHALL be optional, Microsoft Entra sending none.
 
 ### Requirement: Bounded lifetime and interval
-The device authorization response SHALL expose, next to the two numbers the server sent, the codes lifetime capped at one hour and the polling interval kept between 1 and 60 seconds, both as durations and without reading a clock. A caller that polls by itself SHALL thereby get the same bounds as the std client.
+The device authorization response SHALL expose, next to the two numbers the server sent, the codes lifetime capped at one hour and the polling interval kept between 1 and 60 seconds, both as durations and without reading a clock. A caller that polls by itself SHALL thereby get the same bounds as the wait coroutine.
 
 #### Scenario: Server sends an absurd interval
 - GIVEN a device authorization response whose `interval` is 4000000000

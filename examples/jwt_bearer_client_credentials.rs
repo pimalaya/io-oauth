@@ -16,13 +16,14 @@
 //! assertion used as the authorization grant itself, with the scopes
 //! and the impersonated user inside the claims) is one call away:
 //! sign the claims the same way, then exchange them with
-//! `Oauth20Client::jwt_bearer_grant_request`.
+//! `Oauth20Run::oauth20_jwt_bearer_grant_request`.
 //!
 //! The steps: load the signing key and derive the certificate thumbprint
 //! where a certificate is given; sign the client assertion, `iss` and `sub`
 //! both the client, `aud` defaulting to the token endpoint, `iat` and `exp`
-//! from the clock through the std client helper; exchange the assertion
-//! for an access token, the scope riding the request body, not the claims.
+//! from the system clock through the session; exchange the assertion for
+//! an access token on an `app!` catalogue, the scope riding the request
+//! body, not the claims.
 
 use std::{
     env, fs,
@@ -31,13 +32,19 @@ use std::{
 };
 
 use base64_codec::codec::Base64Codec;
+use io_free_hosts::net::view::NetView;
 use io_oauth::{
-    client::{Oauth20Client, std::Oauth20ClientStd},
+    client::{Oauth20Run, Oauth20Session},
     rfc7523::{assertion::*, client_auth::*},
 };
-use pimalaya_stream::net::NetHost;
 use secrecy::ExposeSecret;
 use url::Url;
+
+io_free::app! {
+    net: io_free_hosts::net::std;
+    env: io_free_hosts::env::std;
+    time: io_free_hosts::time::std;
+}
 
 fn main() {
     env_logger::init();
@@ -81,7 +88,9 @@ fn main() {
         x5t_from_der(&cert_der(bytes))
     });
 
-    let mut client = Oauth20ClientStd::new(NetHost::default(), token_uri, client_id.as_str());
+    let view = NetView::default();
+    let mut app = App::new(&view);
+    let mut session = Oauth20Session::new(token_uri, client_id.as_str());
 
     let jti = format!("{:x}", std::process::id());
     let claims = Oauth20JwtBearerClaims {
@@ -91,7 +100,7 @@ fn main() {
         ..Default::default()
     };
 
-    let assertion = client
+    let assertion = session
         .jwt_bearer_assertion_sign(&key, claims, x5t.as_deref(), Duration::from_secs(600))
         .unwrap();
 
@@ -101,8 +110,8 @@ fn main() {
         client_assertion: assertion,
     };
 
-    match client
-        .jwt_bearer_client_credentials_request(params)
+    match app
+        .oauth20_jwt_bearer_client_credentials_request(&mut session, params)
         .unwrap()
     {
         Ok(res) => {

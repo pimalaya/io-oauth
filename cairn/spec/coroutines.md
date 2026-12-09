@@ -25,7 +25,7 @@ The future SHALL complete with the coroutine's response or its own `Error`-suffi
 - THEN it ends with its send error wrapping `HttpSendError::Connect`
 
 ### Requirement: Redirects are errors
-A 301, 302, 303, 307 or 308 whose `Location` resolves against the request URL SHALL surface as a redirect error carrying the resolved target and the status code. A coroutine SHALL NOT follow a redirect itself. Another 3xx SHALL be read as any error status. A host answering `HttpSend` (io-http's layer, which returns redirects as values, or an application's own stack) SHALL return a 3xx response as it came, never follow it, and the docs of `Oauth20Client` and `Oauth20ClientAsync` SHALL say so: a platform stack following redirects by default would resend the code, the PKCE verifier, the refresh token, the client secret or the assertion an exchange posts to another origin.
+A 301, 302, 303, 307 or 308 whose `Location` resolves against the request URL SHALL surface as a redirect error carrying the resolved target and the status code. A coroutine SHALL NOT follow a redirect itself. Another 3xx SHALL be read as any error status. A host answering `HttpSend` (io-http's layer, which returns redirects as values, or an application's own stack) SHALL return a 3xx response as it came, never follow it, and the docs of `Oauth20Run` SHALL say so: a platform stack following redirects by default would resend the code, the PKCE verifier, the refresh token, the client secret or the assertion an exchange posts to another origin.
 
 #### Scenario: A relative location
 - GIVEN a token request to `https://example.test/token`
@@ -52,7 +52,7 @@ A request whose method or header name is not a token, whose header value holds a
 A coroutine SHALL model exactly one HTTP exchange, the device access token wait apart, which loops over the device token poll (see "The wait is a coroutine" in device-grant). Any other flow needing several exchanges (a grant followed by a refresh) SHALL be driven by the caller, which builds a fresh coroutine per exchange.
 
 ### Requirement: Clock-free
-The coroutine layer SHALL hold no clock of its own. Time-dependent values (the JWT `iat`, `exp` and `nbf` claims) SHALL be provided by the caller, the std client being the layer allowed to read the system clock. The device access token wait alone needs the time while it runs: it SHALL ask its host's clock and its sleeps through io-free's time requests (`TimeNow`, `TimeSleep`), never the platform's.
+The coroutine layer SHALL hold no clock of its own. Time-dependent values (the JWT `iat`, `exp` and `nbf` claims) SHALL be provided by the caller, `Oauth20Session::jwt_bearer_assertion_sign` being the one place allowed to read the system clock. The device access token wait alone needs the time while it runs: it SHALL ask its host's clock and its sleeps through io-free's time requests (`TimeNow`, `TimeSleep`), never the platform's.
 
 ### Requirement: URLs are shown redacted
 The message and the `Debug` of the redirect error of every coroutine SHALL show its target as io-http's `HttpUrlLog` shows it (userinfo marked `[REDACTED]@`, query values redacted behind their keys, no fragment), the `url` field keeping the target whole. A coroutine logging the URL it posts to SHALL log it the same way.
