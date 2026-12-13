@@ -12,12 +12,12 @@ mod scripted;
 mod access_token_request {
     use alloc::{format, string::String, vec, vec::Vec};
 
-    use io_free::net::NetError;
     use io_http::{
         coroutine::{HttpOutput, HttpSendError},
         rfc9110::request::{HttpRequest, HttpRequestError},
         rfc9112::send::Http11SendError,
     };
+    use io_net::NetError;
     use url::Url;
 
     use io_oauth::rfc6749::{access_token_request::*, issue_access_token::*};

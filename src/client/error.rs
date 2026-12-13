@@ -10,8 +10,8 @@ use alloc::string::String;
 #[cfg(feature = "std")]
 use std::io;
 
-use io_free::time::TimeInterrupted;
 use io_http::coroutine::{HttpSendError, http_send_error};
+use io_time::TimeInterrupted;
 
 #[cfg(feature = "jwt-bearer")]
 use crate::rfc7523::assertion::Oauth20JwtBearerSignError;

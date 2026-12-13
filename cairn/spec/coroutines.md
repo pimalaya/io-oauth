@@ -52,7 +52,7 @@ A request whose method or header name is not a token, whose header value holds a
 A coroutine SHALL model exactly one HTTP exchange, the device access token wait apart, which loops over the device token poll (see "The wait is a coroutine" in device-grant). Any other flow needing several exchanges (a grant followed by a refresh) SHALL be driven by the caller, which builds a fresh coroutine per exchange.
 
 ### Requirement: Clock-free
-The coroutine layer SHALL hold no clock of its own. Time-dependent values (the JWT `iat`, `exp` and `nbf` claims) SHALL be provided by the caller, `Oauth20Session::jwt_bearer_assertion_sign` being the one place allowed to read the system clock. The device access token wait alone needs the time while it runs: it SHALL ask its host's clock and its sleeps through io-free's time requests (`TimeNow`, `TimeSleep`), never the platform's.
+The coroutine layer SHALL hold no clock of its own. Time-dependent values (the JWT `iat`, `exp` and `nbf` claims) SHALL be provided by the caller, `Oauth20Session::jwt_bearer_assertion_sign` being the one place allowed to read the system clock. The device access token wait alone needs the time while it runs: it SHALL ask its host's clock and its sleeps through io-time's requests (`TimeNow`, `TimeSleep`), never the platform's.
 
 ### Requirement: URLs are shown redacted
 The message and the `Debug` of the redirect error of every coroutine SHALL show its target as io-http's `HttpUrlLog` shows it (userinfo marked `[REDACTED]@`, query values redacted behind their keys, no fragment), the `url` field keeping the target whole. A coroutine logging the URL it posts to SHALL log it the same way.

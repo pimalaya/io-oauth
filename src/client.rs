@@ -14,9 +14,9 @@
 //! use io_oauth::client::{Oauth20Run, Oauth20Session};
 //!
 //! io_free::app! {
-//!     net: io_free_hosts::net::std;
-//!     env: io_free_hosts::env::std;
-//!     time: io_free_hosts::time::std;
+//!     net: io_net_std;
+//!     env: io_env_std;
+//!     time: io_time_std;
 //! }
 //!
 //! let mut app = App::new(&config);
@@ -47,9 +47,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use io_free::{
     buffer::ReadBufferNone,
     io::Io,
-    net::{NetIo, connect::NetProfile},
     pump::{Pump, PumpState},
-    time::TimeIo,
 };
 use io_http::{
     coroutine::{Http, HttpSendParams},
@@ -58,6 +56,8 @@ use io_http::{
     rfc7617::basic::HttpAuthBasic,
     rfc9110::request::HttpRequest,
 };
+use io_net::{NetIo, connect::NetProfile};
+use io_time::{TimeAsk, TimeIo};
 use secrecy::{ExposeSecret, SecretString};
 use url::{Url, form_urlencoded::byte_serialize};
 
@@ -473,11 +473,9 @@ mod timed {
     //! The vocabulary of the device access token wait: the exchange it
     //! asks, and the time requests.
 
-    use io_free::{
-        time::{TimeNow, TimeSleep},
-        vocab,
-    };
+    use io_free::vocab;
     use io_http::coroutine::HttpSend;
+    use io_time::{TimeNow, TimeSleep};
 
     vocab! {
         Oauth20Timed, Oauth20TimedYield, Oauth20TimedOutput {

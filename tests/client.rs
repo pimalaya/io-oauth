@@ -23,14 +23,12 @@ use core::{
 
 use alloc::{boxed::Box, format, string::String, string::ToString, vec, vec::Vec};
 
-use io_free::{
-    net::{
-        Handle, NetError,
-        connect::{NetEndpoint, NetProfile},
-    },
-    time::TimeInterrupted,
-};
+use io_free::buffer::Handle;
 use io_http::coroutine::HttpSendError;
+use io_net::{
+    NetError,
+    connect::{NetEndpoint, NetProfile},
+};
 use io_oauth::{
     client::{Oauth20Run, Oauth20RunAsync, Oauth20Session, error::Oauth20ClientError},
     rfc6749::{
@@ -49,6 +47,7 @@ use io_oauth::{
         token_await::Oauth20DeviceAccessTokenAwaitError,
     },
 };
+use io_time::TimeInterrupted;
 use secrecy::SecretString;
 use url::Url;
 

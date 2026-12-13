@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-- Added `client::Oauth20Run` and `client::Oauth20RunAsync`, io-free's runners extended with the OAuth exchanges by `run_traits!`, for any catalogue answering the network and time requests (`client::Oauth20Io`): an application declares its catalogue with `app!` (its net and time modules from io-free-hosts, say) and calls `oauth20_access_token_request`, `oauth20_access_token_refresh`, `oauth20_client_credentials_request`, `oauth20_jwt_bearer_grant_request`, `oauth20_jwt_bearer_client_credentials_request`, `oauth20_device_auth_request`, `oauth20_device_access_token_request`, `oauth20_device_access_token_await`, `oauth20_client_register` and `oauth20_token_revoke` on it. Each runs its coroutine inside io-http's layer and returns `Oauth20ClientError`; the async twin returns `Send` futures.
+- Added `client::Oauth20Run` and `client::Oauth20RunAsync`, io-free's runners extended with the OAuth exchanges by `run_traits!`, for any catalogue answering the network and time requests (`client::Oauth20Io`): an application declares its catalogue with `app!` (its net and time modules from io-net-std and io-time-std, say) and calls `oauth20_access_token_request`, `oauth20_access_token_refresh`, `oauth20_client_credentials_request`, `oauth20_jwt_bearer_grant_request`, `oauth20_jwt_bearer_client_credentials_request`, `oauth20_device_auth_request`, `oauth20_device_access_token_request`, `oauth20_device_access_token_await`, `oauth20_client_register` and `oauth20_token_revoke` on it. Each runs its coroutine inside io-http's layer and returns `Oauth20ClientError`; the async twin returns `Send` futures.
 - Added `client::Oauth20Session`, the no_std value lent to each command: the token endpoint, the client id, the client secret (sent as form-urlencoded HTTP Basic credentials by `Oauth20Session::post`), the network profile of every exchange and io-http's `HttpLayer` keeping the connections from command to command. `jwt_bearer_assertion_sign` moved onto it (`std` and `jwt-bearer` features).
 
   ```rust
@@ -17,9 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   let token = client.access_token_refresh(params)?;
   // after
   io_free::app! {
-      net: io_free_hosts::net::std;
-      env: io_free_hosts::env::std;
-      time: io_free_hosts::time::std;
+      net: io_net_std;
+      env: io_env_std;
+      time: io_time_std;
   }
   let mut app = App::new(&config);
   let mut session = Oauth20Session::new(token_endpoint, client_id);
@@ -61,6 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **BREAKING**: Wrote every error by hand: the crate no longer depends on thiserror, and no error message repeats the message of the error it wraps, which `source()` alone returns, so a caller prints the whole cause by walking the source chain. `Oauth20ClientRegisterError::SerializeParams`, `Oauth20JwtBearerKeyError` and `Oauth20JwtBearerSignError::{Serialize, Sign}` no longer print their cause; the send and parse variants and every `Oauth20ClientError` variant but `DeviceCodeExpired`, `UrlMissingHost` and `UrlMissingPort` stay transparent.
 - **BREAKING**: Moved the random generators from the `client` feature to `std`, with the getrandom dependency: `Oauth20State::new`, `Oauth20PkceCodeVerifier::new` and the `Default` of `Oauth20State`, `Oauth20PkceCodeVerifier` and `Oauth20PkceCodeChallenge`. Under `client` alone randomness is a parameter: build the state and the verifier with `from_entropy` from 32 bytes the application drew.
 - Raised the minimum supported Rust version from 1.89 to 1.92, the family's single MSRV, the threshold io-imap's and io-smtp's async clients need.
+- **BREAKING**: Moved onto io-net and io-time, io-free holding no request since its split of 2026-12-13: the network and time types come from `io_net` and `io_time` instead of `io_free::net` and `io_free::time` (`io_net::NetIo` and `io_time::TimeIo` bounding `client::Oauth20Io`, `io_net::connect::NetProfile` in `client::Oauth20Session`, `io_net::NetError` in the device wait, `io_time::TimeInterrupted` in `Oauth20DeviceAccessTokenAwaitError::Interrupted` and `Oauth20ClientError`), `Handle` from `io_free::buffer`. A host of the device wait answers io-time's `TimeNow` and `TimeSleep`. The `client` feature pulls io-net and io-time beside io-free; the examples name io-net-std, io-env-std and io-time-std as their catalogue's modules in place of io-free-hosts.
 
 ### Added
 
@@ -73,7 +74,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Added `client::IO`, the vocabulary token every exchange of `Oauth20Client` and `Oauth20ClientAsync` runs with.
 - Added I/O-free `rfc8628::token_await::oauth20_device_access_token_await` coroutine.
 
-  It polls the token endpoint to the end of the device flow on its host's clock: a host answers io-free's `TimeNow` and `TimeSleep` beside `HttpSend`. `client::Oauth20ClientStd::device_access_token_await` runs it.
+  It polls the token endpoint to the end of the device flow on its host's clock: a host answers io-time's `TimeNow` and `TimeSleep` beside `HttpSend`. `client::Oauth20ClientStd::device_access_token_await` runs it.
 - Added `client::Oauth20ClientStd::time`, the pimalaya-stream `TimeHost` answering the device wait.
 
   Set a `TimeHost::interruptible` one to end the wait from another thread.

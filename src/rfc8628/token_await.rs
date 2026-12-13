@@ -12,11 +12,7 @@
 //! # Example
 //!
 //! ```rust
-//! use io_free::{
-//!     io::Io,
-//!     time::{TimeNow, TimeSleep},
-//!     vocab,
-//! };
+//! use io_free::{io::Io, vocab};
 //! use io_http::{
 //!     coroutine::{HttpSend, HttpSendParams},
 //!     rfc9110::request::HttpRequest,
@@ -24,6 +20,7 @@
 //! use io_oauth::rfc8628::{
 //!     auth::Oauth20DeviceAuthSuccessParams, token_await::*,
 //! };
+//! use io_time::{TimeNow, TimeSleep};
 //! use url::Url;
 //!
 //! vocab! {
@@ -63,20 +60,17 @@
 //! }
 //! ```
 //!
-//! [`TimeNow`]: io_free::time::TimeNow
-//! [`TimeSleep`]: io_free::time::TimeSleep
+//! [`TimeNow`]: io_time::TimeNow
+//! [`TimeSleep`]: io_time::TimeSleep
 
 use core::{error::Error, fmt, time::Duration};
 
 use alloc::borrow::Cow;
 
-use io_free::{
-    io::Io,
-    net::NetError,
-    time::{TimeInterrupted, TimeIo},
-    vocab::Yields,
-};
+use io_free::{io::Io, vocab::Yields};
 use io_http::coroutine::{HttpSend, HttpSendError, HttpSendParams, http_send_error};
+use io_net::NetError;
+use io_time::{TimeAsk, TimeInterrupted, TimeIo};
 use log::{debug, trace};
 
 use crate::{

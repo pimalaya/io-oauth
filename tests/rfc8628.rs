@@ -193,8 +193,8 @@ mod token_await {
         vec::Vec,
     };
 
-    use io_free::net::NetError;
     use io_http::coroutine::{HttpOutput, HttpSendError};
+    use io_net::NetError;
 
     use io_oauth::{
         rfc6749::issue_access_token::{Oauth20AccessTokenErrorCode, Oauth20AccessTokenResponse},

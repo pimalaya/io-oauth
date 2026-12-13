@@ -31,9 +31,7 @@ use alloc::{
 use io_free::{
     buffer::{ReadBufferNone, ReadBuffers},
     io::Io,
-    net::Net,
     pump::{Pump, PumpState},
-    time::{TimeInterrupted, TimeNow, TimeSleep},
     vocab,
 };
 use io_http::{
@@ -41,6 +39,8 @@ use io_http::{
     layer::{HttpLayer, http_layer},
     rfc9110::{request::HttpRequest, response::HttpResponse, status::HttpStatusCode},
 };
+use io_net::Net;
+use io_time::{TimeInterrupted, TimeNow, TimeSleep};
 use log::{LevelFilter, Log, Metadata, Record};
 use url::Url;
 

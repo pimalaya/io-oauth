@@ -5,7 +5,7 @@ OAuth client library for Rust
 This library is composed of 2 layers, both no_std, behind the `client` feature (enabled by default):
 
 - Low-level **I/O-free** coroutines on [io-free](https://github.com/pimalaya/io-free): `async fn`s containing the whole OAuth logic, each asking one HTTP exchange of its host through [io-http](https://github.com/pimalaya/io-http), run by any host, blocking or async
-- High-level **commands**: `Oauth20Run` and `Oauth20RunAsync`, io-free's runners extended with the OAuth exchanges, called on the application's `app!` catalogue; the sockets, TLS, proxy and clock belong to its net and time modules ([io-free-hosts](https://github.com/pimalaya/io-free-hosts) ships them)
+- High-level **commands**: `Oauth20Run` and `Oauth20RunAsync`, io-free's runners extended with the OAuth exchanges, called on the application's `app!` catalogue; the sockets, TLS, proxy and clock belong to its net and time modules ([io-net-std](https://github.com/pimalaya/io-net-std) and [io-time-std](https://github.com/pimalaya/io-time-std) ship them)
 
 The `std` feature (enabled by default) adds the OS random source for the state and the PKCE verifier, and the local listener waiting for the authorization redirect.
 
@@ -62,9 +62,9 @@ use io_oauth::{
 };
 
 io_free::app! {
-    net: io_free_hosts::net::std;
-    env: io_free_hosts::env::std;
-    time: io_free_hosts::time::std;
+    net: io_net_std;
+    env: io_env_std;
+    time: io_time_std;
 }
 
 let mut app = App::new(&config);

@@ -66,11 +66,11 @@
 //! `Oauth20Session` of one authorization server (the client's identity
 //! and the connections of io-http's layer). The crate ships no client
 //! building its own host: the catalogue's net and time modules answer
-//! the network and the clock. Under the `std` feature the module adds
-//! the local listener waiting for the authorization redirect. It spans
-//! the RFC modules (token operations, device grant, dynamic client
-//! registration), which is why it lives at the crate root rather than
-//! under one of them.
+//! the network and the clock, io-net's and io-time's requests. Under the
+//! `std` feature the module adds the local listener waiting for the
+//! authorization redirect. It spans the RFC modules (token operations,
+//! device grant, dynamic client registration), which is why it lives at
+//! the crate root rather than under one of them.
 //!
 //! ## Running a coroutine
 //!
