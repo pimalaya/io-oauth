@@ -485,10 +485,12 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free?branch=master#15e338afe70df6271f0eeb95139e24cfd3bb385b"
 
 [[package]]
 name = "io-free-hosts"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free-hosts?branch=master#244120c8b8e2e97c5fcf6dda0f41528c75470221"
 dependencies = [
  "io-free",
  "io-http",
@@ -504,6 +506,7 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#cde3dba593707b2697231996800f97cafacfd6c6"
 dependencies = [
  "base64-codec",
  "httparse",
@@ -537,6 +540,7 @@ dependencies = [
 [[package]]
 name = "io-socks"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-socks?branch=master#aa4f059e6984f23ddf2f53dca9a10981cc4a92dc"
 dependencies = [
  "io-free",
  "log",
@@ -1573,71 +1577,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "io-gcal"
-version = "0.6.0"
-
-[[patch.unused]]
-name = "io-gmail"
-version = "0.10.0"
-
-[[patch.unused]]
-name = "io-gpeople"
-version = "0.9.1"
-
-[[patch.unused]]
-name = "io-gtasks"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "io-imap"
-version = "0.12.0"
-
-[[patch.unused]]
-name = "io-jmap"
-version = "0.11.1"
-
-[[patch.unused]]
-name = "io-maildir"
-version = "0.5.0"
-
-[[patch.unused]]
-name = "io-managesieve"
-version = "0.6.0"
-
-[[patch.unused]]
-name = "io-mbox"
-version = "0.2.0"
-
-[[patch.unused]]
-name = "io-msgraph"
-version = "0.11.1"
-
-[[patch.unused]]
-name = "io-pim"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "io-pim-discovery"
-version = "0.15.0"
-
-[[patch.unused]]
-name = "io-pimdir"
-version = "1.0.0"
-
-[[patch.unused]]
-name = "io-smtp"
-version = "0.10.0"
-
-[[patch.unused]]
-name = "io-vdir"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "io-webdav"
-version = "0.14.0"
-
-[[patch.unused]]
-name = "pimalaya-config"
-version = "0.6.0"

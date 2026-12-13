@@ -59,3 +59,4 @@ url = { version = "2.5", default-features = false, features = ["serde"] }
 io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
 io-free-hosts = { git = "https://github.com/pimalaya/io-free-hosts", branch = "master" }
 io-http = { git = "https://github.com/pimalaya/io-http", branch = "coroutine-v2" }
+io-socks = { git = "https://github.com/pimalaya/io-socks", branch = "master" }
