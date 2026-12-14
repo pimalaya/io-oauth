@@ -15,6 +15,8 @@ use std::{
     sync::Arc,
 };
 
+use env_logger::init;
+use io_free::app;
 use io_net_std::view::NetView;
 use io_oauth::{
     client::{Oauth20Run, Oauth20Session},
@@ -23,7 +25,7 @@ use io_oauth::{
 use secrecy::ExposeSecret;
 use url::Url;
 
-io_free::app! {
+app! {
     net: io_net_std;
     env: io_env_std;
     time: io_time_std;
@@ -40,7 +42,7 @@ impl AsRef<Arc<NetView>> for Config {
 }
 
 fn main() {
-    env_logger::init();
+    init();
 
     let client_id = match env::var("CLIENT_ID") {
         Ok(id) => id,

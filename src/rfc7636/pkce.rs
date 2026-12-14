@@ -194,3 +194,101 @@ fn base64url(bytes: &[u8]) -> String {
     // NOTE: the base64 alphabet is ASCII, so this never falls back.
     String::from_utf8(encoded).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use core::str::FromStr;
+
+    #[cfg(feature = "std")]
+    use crate::rfc7636::pkce::UNRESERVED;
+    use crate::rfc7636::pkce::{
+        Oauth20PkceCodeChallenge, Oauth20PkceCodeChallengeMethod, Oauth20PkceCodeVerifier,
+        Oauth20PkceCodeVerifierError,
+    };
+
+    /// The RFC 7636 Appendix B example, whose challenge holds a `-`.
+    #[test]
+    fn s256_challenge_matches_the_rfc_example() {
+        let challenge = Oauth20PkceCodeChallenge {
+            method: Oauth20PkceCodeChallengeMethod::Sha256,
+            verifier: Oauth20PkceCodeVerifier::from_str(
+                "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+            )
+            .unwrap(),
+        };
+
+        assert_eq!(
+            challenge.encode(),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn a_verifier_shorter_than_43_bytes_is_refused() {
+        let verifier = Oauth20PkceCodeVerifier::from_str(&"a".repeat(42));
+        let err = Oauth20PkceCodeVerifierError::InvalidLength(42);
+
+        assert_eq!(verifier.err(), Some(err));
+    }
+
+    #[test]
+    fn a_verifier_longer_than_128_bytes_is_refused() {
+        let verifier = Oauth20PkceCodeVerifier::from_str(&"a".repeat(129));
+        let err = Oauth20PkceCodeVerifierError::InvalidLength(129);
+
+        assert_eq!(verifier.err(), Some(err));
+    }
+
+    #[test]
+    fn a_verifier_byte_outside_unreserved_is_refused() {
+        let mut bytes = [b'a'; 43];
+        bytes[7] = b'+';
+
+        let verifier = Oauth20PkceCodeVerifier::try_from(&bytes[..]);
+        let err = Oauth20PkceCodeVerifierError::InvalidByte(b'+');
+
+        assert_eq!(verifier.err(), Some(err));
+    }
+
+    /// The RFC 7636 Appendix B octets and the verifier they encode to.
+    #[test]
+    fn entropy_becomes_the_rfc_example_verifier() {
+        let entropy = [
+            116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173, 187, 186, 22, 212,
+            37, 77, 105, 214, 191, 240, 91, 88, 5, 88, 83, 132, 141, 121,
+        ];
+
+        let verifier = Oauth20PkceCodeVerifier::from_entropy(&entropy);
+
+        assert_eq!(
+            verifier.expose(),
+            b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        );
+    }
+
+    /// Longer than the 66-character alphabet, so characters repeat.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_128_byte_verifier_holds_128_unreserved_bytes() {
+        let verifier = Oauth20PkceCodeVerifier::new(128);
+
+        assert_eq!(verifier.expose().len(), 128);
+        assert!(verifier.expose().iter().all(|b| UNRESERVED.contains(b)));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn verifier_sizes_clamp_to_43_and_128() {
+        assert_eq!(Oauth20PkceCodeVerifier::new(0).expose().len(), 43);
+        assert_eq!(Oauth20PkceCodeVerifier::new(255).expose().len(), 128);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_default_verifier_holds_43_unreserved_bytes() {
+        let verifier = Oauth20PkceCodeVerifier::default();
+
+        assert_eq!(verifier.expose().len(), 43);
+        assert!(verifier.expose().iter().all(|b| UNRESERVED.contains(b)));
+    }
+}

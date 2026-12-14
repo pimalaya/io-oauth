@@ -245,3 +245,44 @@ impl<'a> Oauth20JwtBearerClientCredentialsRequestParams<'a> {
         self.to_serializer().finish().into_bytes()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+
+    use crate::rfc7523::client_auth::Oauth20JwtBearerClientCredentialsRequestParams;
+
+    #[test]
+    fn params_serialize_to_form_body() {
+        let params = Oauth20JwtBearerClientCredentialsRequestParams {
+            client_id: Some("app-id".into()),
+            scope: ["https://graph.microsoft.com/.default".into()].into(),
+            client_assertion: "aaa.bbb.ccc".into(),
+        };
+
+        assert_eq!(
+            String::from_utf8(params.to_body()).unwrap(),
+            "grant_type=client_credentials\
+             &client_id=app-id\
+             &scope=https%3A%2F%2Fgraph.microsoft.com%2F.default\
+             &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer\
+             &client_assertion=aaa.bbb.ccc"
+        );
+    }
+
+    #[test]
+    fn params_serialize_without_empty_fields() {
+        let params = Oauth20JwtBearerClientCredentialsRequestParams {
+            client_id: None,
+            scope: Default::default(),
+            client_assertion: "aaa.bbb.ccc".into(),
+        };
+
+        assert_eq!(
+            String::from_utf8(params.to_body()).unwrap(),
+            "grant_type=client_credentials\
+             &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer\
+             &client_assertion=aaa.bbb.ccc"
+        );
+    }
+}

@@ -11,9 +11,10 @@
 //! command.
 //!
 //! ```rust,ignore
+//! use io_free::app;
 //! use io_oauth::client::{Oauth20Run, Oauth20Session};
 //!
-//! io_free::app! {
+//! app! {
 //!     net: io_net_std;
 //!     env: io_env_std;
 //!     time: io_time_std;
@@ -48,6 +49,7 @@ use io_free::{
     buffer::ReadBufferNone,
     io::Io,
     pump::{Pump, PumpState},
+    run_traits,
 };
 use io_http::{
     coroutine::{Http, HttpSendParams},
@@ -148,6 +150,15 @@ impl Oauth20Session {
         send
     }
 
+    /// The `POST` a registration sends to `endpoint` with the session's
+    /// profile: [`oauth20_post`], none of the client's credentials (RFC 7591
+    /// section 3).
+    fn register_post(&self, endpoint: &Url) -> HttpSendParams {
+        let mut send = oauth20_post(endpoint);
+        send.profile = self.profile;
+        send
+    }
+
     /// Signs a JWT bearer assertion, defaulting the claims the coroutine
     /// layer leaves to the caller from the system clock.
     ///
@@ -196,7 +207,7 @@ impl fmt::Debug for Oauth20Session {
     }
 }
 
-io_free::run_traits! {
+run_traits! {
     /// The OAuth 2.0 exchanges, run blocking on a catalogue.
     ///
     /// Each exchange posts to its endpoint the request
@@ -405,8 +416,7 @@ io_free::run_traits! {
         params: &Oauth20ClientRegisterParams,
     ) -> Result<Oauth20ClientRegisterResponse, Oauth20ClientError> {
         {
-            let mut send = oauth20_post(endpoint);
-            send.profile = session.profile;
+            let send = session.register_post(endpoint);
             let exchange = oauth20_client_register(IO, send, params);
             oauth20_layer(io, &mut session.http, exchange)
         }
@@ -482,6 +492,147 @@ mod timed {
             Send(HttpSend),
             Now(TimeNow),
             Sleep(TimeSleep),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::{fmt, marker::PhantomData};
+
+    use alloc::{format, string::String};
+
+    use io_http::coroutine::HttpSendParams;
+    use io_net::connect::NetProfile;
+    use url::Url;
+
+    use crate::{
+        client::{Oauth20Session, oauth20_post},
+        rfc6749::{
+            access_token_request::Oauth20AccessTokenRequestParams,
+            client_credentials::Oauth20ClientCredentialsRequestParams,
+            refresh_access_token::Oauth20AccessTokenRefreshParams,
+        },
+        rfc7009::revoke::Oauth20TokenRevokeParams,
+        rfc7523::{
+            auth_grant::Oauth20JwtBearerGrantRequestParams,
+            client_auth::Oauth20JwtBearerClientCredentialsRequestParams,
+        },
+        rfc8628::token::Oauth20DeviceAccessTokenRequestParams,
+    };
+
+    trait DisplayProbeFallback {
+        fn is_display(&self) -> bool {
+            false
+        }
+    }
+
+    struct DisplayProbe<T>(PhantomData<T>);
+
+    impl<T: fmt::Display> DisplayProbe<T> {
+        fn is_display(&self) -> bool {
+            true
+        }
+    }
+
+    impl<T> DisplayProbeFallback for DisplayProbe<T> {}
+
+    /// The value of the header `name` of `send`, if any.
+    fn header(send: &HttpSendParams, name: &str) -> Option<String> {
+        send.request
+            .headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// Returns the `Authorization` value the session sends for the pair.
+    fn authorization(client_id: &str, client_secret: &str) -> String {
+        let endpoint: Url = "https://example.test/token".parse().unwrap();
+        let mut session = Oauth20Session::new(endpoint.clone(), client_id);
+        session.client_secret = Some(client_secret.into());
+
+        header(&session.post(&endpoint), "Authorization").unwrap()
+    }
+
+    #[test]
+    fn params_carrying_a_secret_are_not_display() {
+        assert!(DisplayProbe::<Oauth20ClientCredentialsRequestParams>(PhantomData).is_display());
+
+        assert!(!DisplayProbe::<Oauth20AccessTokenRequestParams>(PhantomData).is_display());
+        assert!(!DisplayProbe::<Oauth20AccessTokenRefreshParams>(PhantomData).is_display());
+        assert!(!DisplayProbe::<Oauth20DeviceAccessTokenRequestParams>(PhantomData).is_display());
+        assert!(!DisplayProbe::<Oauth20TokenRevokeParams>(PhantomData).is_display());
+        assert!(!DisplayProbe::<Oauth20JwtBearerGrantRequestParams>(PhantomData).is_display());
+        assert!(
+            !DisplayProbe::<Oauth20JwtBearerClientCredentialsRequestParams>(PhantomData)
+                .is_display()
+        );
+    }
+
+    #[test]
+    fn basic_credentials_are_form_encoded() {
+        assert_eq!(
+            authorization("client:id", "se+cr%t"),
+            "Basic Y2xpZW50JTNBaWQ6c2UlMkJjciUyNXQ="
+        );
+    }
+
+    #[test]
+    fn basic_credentials_keep_unreserved_characters() {
+        assert_eq!(
+            authorization("client-id.1_a", "aB3~x-y.z_w"),
+            "Basic Y2xpZW50LWlkLjFfYTphQjN+eC15Lnpfdw=="
+        );
+    }
+
+    #[test]
+    fn a_registration_carries_no_client_credentials() {
+        let endpoint: Url = "http://example.test/register".parse().unwrap();
+        let mut session = Oauth20Session::new(endpoint.clone(), "client");
+        session.client_secret = Some("secret".into());
+        session.profile = NetProfile(1);
+
+        let send = session.register_post(&endpoint);
+        assert_eq!(send.request.method, "POST");
+        assert_eq!(send.request.url, endpoint);
+        assert_eq!(send.profile, NetProfile(1));
+        assert_eq!(header(&send, "Authorization"), None);
+
+        let send = session.post(&endpoint);
+        assert_eq!(send.profile, NetProfile(1));
+        assert!(header(&send, "Authorization").is_some());
+    }
+
+    /// Every `POST`, a session's or a registration's, names its host with
+    /// the scheme's default port, as io-oauth 0.8.0 did.
+    #[test]
+    fn each_post_names_its_host_with_the_default_port() {
+        let https: Url = "https://example.test/token".parse().unwrap();
+        let http: Url = "http://example.test/register".parse().unwrap();
+        let session = Oauth20Session::new(https.clone(), "client");
+
+        let host = |send| header(&send, "Host").unwrap();
+        assert_eq!(host(oauth20_post(&https)), "example.test:443");
+        assert_eq!(host(oauth20_post(&http)), "example.test:80");
+        assert_eq!(host(session.post(&https)), "example.test:443");
+        assert_eq!(host(session.register_post(&http)), "example.test:80");
+    }
+
+    /// The session's `Debug` shows neither its secret nor the credentials
+    /// of its endpoint.
+    #[test]
+    fn session_debug_hides_its_secrets() {
+        let endpoint = "https://alice:hunter2@example.test/token?key=s3cr3t";
+        let mut session = Oauth20Session::new(endpoint.parse().unwrap(), "client");
+        session.client_secret = Some("p4ssw0rd".into());
+
+        let debug = format!("{session:?}");
+        assert!(debug.contains("[REDACTED]@example.test/token?key=[REDACTED]"));
+        assert!(debug.contains("\"client\""), "{debug}");
+
+        for secret in ["alice", "hunter2", "s3cr3t", "p4ssw0rd"] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
         }
     }
 }

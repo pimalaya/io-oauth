@@ -16,7 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   let mut client = Oauth20ClientStd::new(NetHost::default(), token_endpoint, client_id);
   let token = client.access_token_refresh(params)?;
   // after
-  io_free::app! {
+  use io_free::app;
+
+  app! {
       net: io_net_std;
       env: io_env_std;
       time: io_time_std;

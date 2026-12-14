@@ -233,3 +233,59 @@ pub enum Oauth20AuthErrorCode {
     #[serde(other)]
     Unknown,
 }
+
+#[cfg(test)]
+mod tests {
+    use url::Url;
+
+    use crate::rfc6749::{
+        auth_response::{Oauth20AuthParams, Oauth20AuthParamsValidationError},
+        state::Oauth20State,
+    };
+
+    const ISSUER: Option<&str> = Some("https://as.test");
+
+    fn redirected(query: &str) -> Url {
+        let mut url = Url::parse("http://127.0.0.1/cb").unwrap();
+        url.set_query(Some(query));
+        url
+    }
+
+    #[test]
+    fn a_response_naming_the_expected_issuer_returns_the_code() {
+        let url = redirected("code=c&state=s&iss=https%3A%2F%2Fas.test");
+        let state = Oauth20State::try_from(&b"s"[..]).unwrap();
+        let validated = Oauth20AuthParams::from(&url).validate(Some(&state), ISSUER);
+
+        assert_eq!(validated.unwrap(), "c");
+    }
+
+    #[test]
+    fn a_response_naming_no_issuer_returns_the_code() {
+        let url = redirected("code=c&state=s");
+        let state = Oauth20State::try_from(&b"s"[..]).unwrap();
+        let validated = Oauth20AuthParams::from(&url).validate(Some(&state), ISSUER);
+
+        assert_eq!(validated.unwrap(), "c");
+    }
+
+    #[test]
+    fn a_response_naming_another_issuer_is_refused() {
+        let url = redirected("code=c&state=s&iss=https%3A%2F%2Fevil.test");
+        let state = Oauth20State::try_from(&b"s"[..]).unwrap();
+        let validated = Oauth20AuthParams::from(&url).validate(Some(&state), ISSUER);
+
+        assert!(matches!(
+            validated,
+            Err(Oauth20AuthParamsValidationError::IssuerMismatch(iss)) if iss == "https://evil.test"
+        ));
+    }
+
+    #[test]
+    fn an_issuer_is_not_checked_without_an_expected_one() {
+        let url = redirected("code=c&iss=https%3A%2F%2Fevil.test");
+        let validated = Oauth20AuthParams::from(&url).validate(None, None);
+
+        assert_eq!(validated.unwrap(), "c");
+    }
+}

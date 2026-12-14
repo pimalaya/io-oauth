@@ -1,47 +1,29 @@
-//! # Scripted hosts
+//! # Hand driver
 //!
-//! Hosts running the coroutines of the tests with no socket, of the shape
-//! every HTTP crate of the family shares. [`script`] answers each request
-//! over io-http's [`Http`] vocabulary with the next canned reply, of its
-//! kind, and keeps what was asked in a [`Run`]; [`script_timed`] does the
-//! same for a coroutine asking the time too, over a clock no test waits on.
-//!
-//! [`layer`] runs a coroutine through io-http's layer over a host answering
-//! no network request. [`logged`] captures the lines a test logs, and
-//! [`assert_redirect_redacted`] checks that a redirect to a URL holding
-//! secrets shows none of them.
-//!
-//! [`net`] and [`time`] are modules for the test catalogues the commands
-//! run on.
+//! Drives the coroutines of the tests by hand, with no socket and no host,
+//! of the shape every HTTP crate of the family shares. [`script`] resumes a
+//! coroutine over io-http's [`Http`] vocabulary, answers each request with
+//! the next canned reply, of its kind, and keeps what was asked in a
+//! [`Run`]; [`script_timed`] does the same for a coroutine asking the time
+//! too, over a clock no test waits on.
 
 #![allow(dead_code)]
 
-pub mod net;
-pub mod time;
+use core::{future::Future, pin::pin, time::Duration};
 
-use core::{cell::RefCell, error::Error, future::Future, pin::pin, time::Duration};
-
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 
 use io_free::{
-    buffer::{ReadBufferNone, ReadBuffers},
+    buffer::ReadBufferNone,
     io::Io,
     pump::{Pump, PumpState},
     vocab,
 };
 use io_http::{
     coroutine::{Http, HttpOutput, HttpSend, HttpSendError, HttpSendParams, HttpYield},
-    layer::{HttpLayer, http_layer},
     rfc9110::{request::HttpRequest, response::HttpResponse, status::HttpStatusCode},
 };
-use io_net::Net;
 use io_time::{TimeInterrupted, TimeNow, TimeSleep};
-use log::{LevelFilter, Log, Metadata, Record};
 use url::Url;
 
 /// The vocabulary token the coroutines under test run with.
@@ -50,23 +32,12 @@ pub const IO: Io<Http> = Io::new();
 /// The vocabulary token the coroutines asking the time run with.
 pub const TIMED_IO: Io<Timed> = Io::new();
 
-/// An endpoint holding a userinfo and a token in its query.
-pub const SECRET_URL: &str = "https://alice:hunter2@example.test/token?token=s3cr3t";
-
-/// The secrets of [`SECRET_URL`] and [`secret_redirect`].
-const SECRETS: [&str; 4] = ["alice", "hunter2", "s3cr3t", "frag"];
-
 vocab! {
     Timed, TimedYield, TimedOutput {
         Send(HttpSend),
         Now(TimeNow),
         Sleep(TimeSleep),
     }
-}
-
-std::thread_local! {
-    /// The log lines of the running thread, captured by [`logged`].
-    static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What a scripted run gave.
@@ -88,13 +59,6 @@ impl<T> Run<T> {
             })
             .collect()
     }
-
-    /// The one request sent, as it goes on the wire in HTTP/1.1.
-    pub fn wire(&self) -> String {
-        let requests = self.requests();
-        assert_eq!(requests.len(), 1, "expected one request");
-        wire(requests[0])
-    }
 }
 
 /// What a scripted run over [`Timed`] gave.
@@ -105,21 +69,6 @@ pub struct TimedRun<T> {
     pub requests: Vec<HttpRequest>,
     /// The sleeps asked, in order, the interrupted one included.
     pub sleeps: Vec<Duration>,
-}
-
-/// The logger [`logged`] installs, keeping each line in [`LINES`].
-struct Capture;
-
-impl Log for Capture {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &Record<'_>) {
-        LINES.with_borrow_mut(|lines| lines.push(record.args().to_string()));
-    }
-
-    fn flush(&self) {}
 }
 
 /// A `POST` to `url`, with the default profile and body bound.
@@ -246,20 +195,21 @@ fn kind(reply: Option<&HttpOutput<'static>>) -> &'static str {
 /// Runs `coroutine` against `replies`, each `HttpSend` answered with the
 /// next one, then checks every reply was asked.
 ///
-/// The clock starts at zero and moves by the sleeps asked alone, none
+/// The clock starts at `start` and moves by the sleeps asked alone, none
 /// slept for real. The sleep of rank `interrupt` is answered
 /// [`TimeInterrupted`], the clock left where it was.
 pub fn script_timed<F: Future>(
     coroutine: F,
     replies: Vec<HttpOutput<'static>>,
     interrupt: Option<usize>,
+    start: Duration,
 ) -> TimedRun<F::Output> {
     let coroutine = pin!(coroutine);
     let mut pump = Pump::<Timed, _, _>::new(coroutine, ReadBufferNone::default());
     let mut replies = replies.into_iter();
     let mut requests = Vec::new();
     let mut sleeps = Vec::new();
-    let mut now = Duration::ZERO;
+    let mut now = start;
 
     let output = loop {
         match pump.resume() {
@@ -298,58 +248,4 @@ pub fn script_timed<F: Future>(
         requests,
         sleeps,
     }
-}
-
-/// Runs `coroutine` through io-http's layer over a host answering no
-/// network request.
-pub fn layer<F: Future>(coroutine: F) -> F::Output {
-    let inner = pin!(coroutine);
-    let mut layer = HttpLayer::default();
-    let outer = pin!(http_layer(Io::<Net>::new(), inner, &mut layer));
-    let mut buffers = ReadBuffers::new(64, 64);
-    let mut pump = Pump::<Net, _, _>::new(outer, &mut buffers);
-
-    match pump.resume() {
-        PumpState::Yielded { .. } => panic!("unexpected network request"),
-        PumpState::Complete(output) => output,
-    }
-}
-
-/// A redirect to a URL holding a userinfo, a token in its query and a
-/// fragment.
-pub fn secret_redirect() -> Vec<HttpOutput<'static>> {
-    let location = "https://alice:hunter2@other.test/x?token=s3cr3t#frag";
-    vec![send_with(302, &[("Location", location)])]
-}
-
-/// Asserts that `err`, the error of a coroutine sent to [`SECRET_URL`]
-/// and answered [`secret_redirect`], shows the redirect target in its
-/// `Display` and its `Debug` with no secret, and that `logs` holds the
-/// request URL with no secret either.
-pub fn assert_redirect_redacted(err: &impl Error, logs: &str) {
-    let display = err.to_string();
-    let debug = format!("{err:?}");
-    let target = "https://[REDACTED]@other.test/x?token=[REDACTED]";
-
-    assert!(display.ends_with(target), "display: {display}");
-    assert!(debug.contains(&format!("\"{target}\"")), "debug: {debug}");
-    assert!(logs.contains("url: https://[REDACTED]@example.test/token?token=[REDACTED]"));
-
-    for secret in SECRETS {
-        assert!(!display.contains(secret), "{secret} in display: {display}");
-        assert!(!debug.contains(secret), "{secret} in debug: {debug}");
-        assert!(!logs.contains(secret), "{secret} in logs: {logs}");
-    }
-}
-
-/// Runs `f`, and gives its output and the lines it logged on this thread,
-/// at every level.
-pub fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
-    let _ = log::set_logger(&Capture);
-    log::set_max_level(LevelFilter::Trace);
-    LINES.with_borrow_mut(Vec::clear);
-
-    let output = f();
-    let lines = LINES.with_borrow_mut(core::mem::take);
-    (output, lines.join("\n"))
 }

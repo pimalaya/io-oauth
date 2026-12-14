@@ -283,3 +283,42 @@ impl fmt::Display for Oauth20DeviceAuthRequestParams<'_> {
 fn default_interval() -> usize {
     5
 }
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use alloc::format;
+
+    use crate::rfc8628::auth::Oauth20DeviceAuthSuccessParams;
+
+    fn params(expires_in: u64, interval: u64) -> Oauth20DeviceAuthSuccessParams {
+        let json = format!(
+            r#"{{"device_code":"d","user_code":"u","verification_uri":"https://example.test","expires_in":{expires_in},"interval":{interval}}}"#
+        );
+
+        Oauth20DeviceAuthSuccessParams::try_from(json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_lifetime_and_interval_in_range_are_kept() {
+        let params = params(900, 5);
+
+        assert_eq!(params.lifetime(), Duration::from_secs(900));
+        assert_eq!(params.poll_interval(), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_lifetime_and_interval_out_of_range_are_capped() {
+        let params = params(4_000_000_000, 4_000_000_000);
+
+        assert_eq!(params.lifetime(), Duration::from_secs(3600));
+        assert_eq!(params.poll_interval(), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_zero_interval_waits_one_second() {
+        let params = params(900, 0);
+        assert_eq!(params.poll_interval(), Duration::from_secs(1));
+    }
+}

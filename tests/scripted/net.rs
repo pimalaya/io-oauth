@@ -37,9 +37,6 @@ pub enum Step {
     Connect(NetEndpoint),
     /// The session closes this handle.
     Close(Handle),
-    /// The session asks a read, a write or a connect; the module fails it
-    /// with this error.
-    Fail(NetError),
     /// The session reads asking this timeout; the module answers
     /// `TimedOut`.
     TimedOut(Option<Duration>),
@@ -94,7 +91,6 @@ impl<V: NetIo> Serve<Net, V> for NetScripted {
                 self.writes.push(params.bytes.to_vec());
                 answer.reply(<V as Yields<NetWrite>>::reply(Ok(())));
             }
-            (NetYield::Write(_), Step::Fail(err)) => answer.fail::<NetWrite>(err),
             (NetYield::Read(params), Step::Read(bytes)) => {
                 let handle = params.handle;
                 let mut rest = bytes;
@@ -112,7 +108,6 @@ impl<V: NetIo> Serve<Net, V> for NetScripted {
                     answer.buffers().filled(handle, n);
                 }
             }
-            (NetYield::Read(_), Step::Fail(err)) => answer.fail::<NetRead>(err),
             (NetYield::Read(params), Step::TimedOut(expected)) => {
                 assert_eq!(params.timeout, expected, "unexpected read timeout");
                 answer.fail::<NetRead>(NetError::TimedOut);
@@ -123,7 +118,6 @@ impl<V: NetIo> Serve<Net, V> for NetScripted {
                 self.connects.push(to);
                 answer.reply(<V as Yields<NetConnect>>::reply(Ok(handle)));
             }
-            (NetYield::Connect(_), Step::Fail(err)) => answer.fail::<NetConnect>(err),
             (NetYield::Close(handle), Step::Close(expected)) => {
                 assert_eq!(handle, expected, "unexpected close");
                 answer.reply(<V as Yields<NetClose>>::reply(Ok(())));

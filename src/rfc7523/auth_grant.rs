@@ -222,3 +222,39 @@ pub fn oauth20_jwt_bearer_grant_request<V: Yields<HttpSend>>(
     let send = oauth20_send_body(send, OAUTH20_FORM, params.to_body());
     oauth20_token_send(io, send, "JWT bearer grant")
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+
+    use crate::rfc7523::auth_grant::Oauth20JwtBearerGrantRequestParams;
+
+    #[test]
+    fn params_serialize_to_form_body() {
+        let params = Oauth20JwtBearerGrantRequestParams {
+            assertion: "aaa.bbb.ccc".into(),
+            scope: ["https://mail.google.com/".into()].into(),
+        };
+
+        assert_eq!(
+            String::from_utf8(params.to_body()).unwrap(),
+            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer\
+             &scope=https%3A%2F%2Fmail.google.com%2F\
+             &assertion=aaa.bbb.ccc"
+        );
+    }
+
+    #[test]
+    fn params_serialize_without_empty_scope() {
+        let params = Oauth20JwtBearerGrantRequestParams {
+            assertion: "aaa.bbb.ccc".into(),
+            scope: Default::default(),
+        };
+
+        assert_eq!(
+            String::from_utf8(params.to_body()).unwrap(),
+            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer\
+             &assertion=aaa.bbb.ccc"
+        );
+    }
+}

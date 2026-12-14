@@ -259,3 +259,123 @@ impl From<HttpSendError> for Oauth20ClientError {
         Self::HttpSend(err)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::error::Error;
+
+    use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
+
+    use io_http::coroutine::HttpSendError;
+    use io_net::NetError;
+    use io_time::TimeInterrupted;
+
+    #[cfg(feature = "jwt-bearer")]
+    use crate::rfc7523::assertion::{Oauth20JwtBearerKey, Oauth20JwtBearerSignError};
+    use crate::{
+        client::error::Oauth20ClientError,
+        rfc6749::{
+            access_token_request::Oauth20AccessTokenRequestError,
+            refresh_access_token::Oauth20AccessTokenRefreshError,
+        },
+        rfc7009::revoke::Oauth20TokenRevokeError,
+        rfc7591::register::Oauth20ClientRegisterError,
+        rfc8628::token_await::Oauth20DeviceAccessTokenAwaitError,
+    };
+
+    /// The error of a refresh whose exchange io-http's layer failed with
+    /// `err`.
+    fn refresh(err: HttpSendError) -> Oauth20ClientError {
+        Oauth20ClientError::from(Oauth20AccessTokenRefreshError::SendHttpRefresh(err))
+    }
+
+    /// The same network failure reads the same whatever the exchange, and
+    /// a refusal, before or after any byte, reads as none.
+    #[test]
+    fn http_send_error_tells_the_network_from_a_refusal() {
+        let err = refresh(HttpSendError::Connect(NetError::Eof));
+        assert!(
+            matches!(err.http_send_error(), Some(HttpSendError::Connect(_))),
+            "{err:?}"
+        );
+
+        let lost = HttpSendError::Net(NetError::Eof);
+        let err = Oauth20ClientError::from(Oauth20TokenRevokeError::SendHttpRevoke(lost));
+        assert!(matches!(
+            err.http_send_error(),
+            Some(HttpSendError::Net(NetError::Eof))
+        ));
+
+        let err = refresh(HttpSendError::UrlUnsupportedScheme("ftp".to_string()));
+        assert!(err.http_send_error().is_none(), "{err:?}");
+
+        assert!(
+            Oauth20ClientError::DeviceCodeExpired
+                .http_send_error()
+                .is_none()
+        );
+        let refused = Oauth20ClientError::HttpSend(HttpSendError::UrlMissingHost);
+        assert!(refused.http_send_error().is_none());
+    }
+
+    #[test]
+    fn an_interrupted_device_wait_reads_as_interrupted() {
+        let err = Oauth20DeviceAccessTokenAwaitError::Interrupted(TimeInterrupted);
+        let err = Oauth20ClientError::from(err);
+
+        assert!(
+            matches!(
+                err,
+                Oauth20ClientError::DeviceAccessTokenAwaitInterrupted(_)
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// The top message of each chain says its own level once: none
+    /// repeats the message of an error its `source` chain returns
+    /// (GUIDELINES crate-009).
+    #[test]
+    fn no_error_message_repeats_its_source() {
+        let json = || serde_json::from_str::<u8>("x").unwrap_err();
+        let lost = || HttpSendError::Connect(NetError::Eof);
+
+        #[allow(unused_mut)]
+        let mut errors: Vec<Box<dyn Error>> = vec![
+            Box::new(Oauth20ClientRegisterError::SerializeParams(json())),
+            Box::new(Oauth20ClientError::from(
+                Oauth20ClientRegisterError::SerializeParams(json()),
+            )),
+            Box::new(Oauth20AccessTokenRequestError::SendHttpRequest(lost())),
+            Box::new(Oauth20ClientError::from(
+                Oauth20AccessTokenRequestError::SendHttpRequest(lost()),
+            )),
+            Box::new(Oauth20DeviceAccessTokenAwaitError::Interrupted(
+                TimeInterrupted,
+            )),
+            Box::new(Oauth20ClientError::from(
+                Oauth20DeviceAccessTokenAwaitError::Interrupted(TimeInterrupted),
+            )),
+        ];
+
+        #[cfg(feature = "jwt-bearer")]
+        {
+            let key = Oauth20JwtBearerKey::from_pkcs8_der(b"not a key").unwrap_err();
+            errors.push(Box::new(key));
+            errors.push(Box::new(Oauth20JwtBearerSignError::Serialize(json())));
+        }
+
+        for err in errors {
+            let top = err.to_string();
+            let mut cur = err.source();
+
+            while let Some(source) = cur {
+                assert!(
+                    !top.contains(&source.to_string()),
+                    "{top:?} repeats {source}"
+                );
+                cur = source.source();
+            }
+        }
+    }
+}

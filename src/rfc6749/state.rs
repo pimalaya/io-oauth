@@ -161,3 +161,65 @@ impl<'de> Visitor<'de> for StateVisitor {
         Oauth20State::try_from(bytes).map_err(E::custom)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde::{
+        Deserialize,
+        de::value::{Error, StrDeserializer},
+    };
+
+    use crate::rfc6749::state::{Oauth20State, Oauth20StateError};
+    #[cfg(feature = "std")]
+    use crate::rfc7636::pkce::UNRESERVED;
+
+    /// Longer than the 66-character alphabet, so characters repeat.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_255_byte_state_holds_255_unreserved_bytes() {
+        let state = Oauth20State::new(255);
+
+        assert_eq!(state.expose().len(), 255);
+        assert!(state.expose().iter().all(|b| UNRESERVED.contains(b)));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_default_state_holds_32_unreserved_bytes() {
+        let state = Oauth20State::default();
+
+        assert_eq!(state.expose().len(), 32);
+        assert!(state.expose().iter().all(|b| UNRESERVED.contains(b)));
+    }
+
+    #[test]
+    fn an_empty_state_does_not_deserialize() {
+        let state = Oauth20State::deserialize(StrDeserializer::<Error>::new(""));
+        assert!(state.is_err());
+    }
+
+    #[test]
+    fn a_state_is_one_or_more_vschar_bytes() {
+        assert_eq!(
+            Oauth20State::try_from(&b""[..]),
+            Err(Oauth20StateError::Empty)
+        );
+        assert_eq!(
+            Oauth20State::try_from(&b"a\nb"[..]),
+            Err(Oauth20StateError::InvalidByte(b'\n'))
+        );
+        assert_eq!(
+            Oauth20State::try_from(&b"a b"[..]).unwrap().expose(),
+            b"a b"
+        );
+    }
+
+    #[test]
+    fn entropy_becomes_43_base64url_bytes() {
+        let state = Oauth20State::from_entropy(&[0xFB; 32]);
+        assert_eq!(
+            state.expose(),
+            "-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s".as_bytes()
+        );
+    }
+}

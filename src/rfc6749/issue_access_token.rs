@@ -250,3 +250,64 @@ fn parse_2_digits(b: &[u8]) -> Option<u32> {
 fn parse_4_digits(b: &[u8]) -> Option<u32> {
     Some(parse_2_digits(&b[0..2])? * 100 + parse_2_digits(&b[2..4])?)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::rfc6749::issue_access_token::{Oauth20AccessTokenSuccessParams, parse_http_date};
+
+    fn token(body: &str) -> Oauth20AccessTokenSuccessParams {
+        Oauth20AccessTokenSuccessParams::try_from(body.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_number_lifetime_is_kept() {
+        let res = token(r#"{"access_token":"t","token_type":"example","expires_in":3600}"#);
+
+        assert_eq!(res.token_type, "example");
+        assert_eq!(res.expires_in, Some(3600));
+    }
+
+    #[test]
+    fn a_numeric_string_lifetime_is_accepted() {
+        let res = token(r#"{"access_token":"t","token_type":"Bearer","expires_in":"3600"}"#);
+        assert_eq!(res.expires_in, Some(3600));
+    }
+
+    #[test]
+    fn a_missing_token_type_defaults_to_bearer() {
+        let res = token(r#"{"access_token":"t","refresh_token":"r"}"#);
+
+        assert_eq!(res.token_type, "Bearer");
+        assert_eq!(res.expires_in, None);
+    }
+
+    #[test]
+    fn http_date_returns_epoch_seconds() {
+        let date = parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(date, Some(784111777));
+    }
+
+    #[test]
+    fn http_date_at_the_epoch_returns_zero() {
+        let date = parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(date, Some(0));
+    }
+
+    #[test]
+    fn http_date_before_the_epoch_returns_none() {
+        let date = parse_http_date("Wed, 31 Dec 1969 23:59:59 GMT");
+        assert_eq!(date, None);
+    }
+
+    #[test]
+    fn http_date_in_year_zero_returns_none() {
+        let date = parse_http_date("Sat, 01 Jan 0000 00:00:00 GMT");
+        assert_eq!(date, None);
+    }
+
+    #[test]
+    fn http_date_with_day_zero_returns_none() {
+        let date = parse_http_date("Sat, 00 Mar 2026 00:00:00 GMT");
+        assert_eq!(date, None);
+    }
+}

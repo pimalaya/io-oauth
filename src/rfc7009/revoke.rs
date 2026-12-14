@@ -276,3 +276,21 @@ pub enum Oauth20TokenRevokeErrorCode {
     #[serde(other)]
     Unknown,
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+
+    use crate::rfc7009::revoke::{Oauth20TokenRevokeParams, Oauth20TokenTypeHint};
+
+    #[test]
+    fn params_send_the_hint_and_client_id() {
+        let mut params = Oauth20TokenRevokeParams::new("client", "tok en");
+        params.token_type_hint = Some(Oauth20TokenTypeHint::RefreshToken);
+
+        assert_eq!(
+            String::from_utf8(params.to_body()).unwrap(),
+            "token=tok+en&token_type_hint=refresh_token&client_id=client"
+        );
+    }
+}

@@ -311,3 +311,52 @@ pub fn oauth20_client_register<V: Yields<HttpSend>>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{string::String, vec};
+
+    use crate::rfc7591::register::{
+        Oauth20ClientInformation, Oauth20ClientRegisterErrorCode, Oauth20ClientRegisterErrorParams,
+        Oauth20ClientRegisterParams,
+    };
+
+    #[test]
+    fn params_serialize_without_empty_fields() {
+        let params = Oauth20ClientRegisterParams {
+            redirect_uris: vec![String::from("http://127.0.0.1/redirect")],
+            token_endpoint_auth_method: Some(String::from("none")),
+            grant_types: vec![
+                String::from("authorization_code"),
+                String::from("refresh_token"),
+            ],
+            client_name: Some(String::from("Cardamum")),
+            ..Default::default()
+        };
+
+        let json = serde_json::to_string(&params).unwrap();
+        assert!(json.contains(r#""token_endpoint_auth_method":"none""#));
+        assert!(!json.contains("software_id"));
+        assert!(!json.contains("response_types"));
+    }
+
+    #[test]
+    fn responses_parse_both_outcomes() {
+        let created = br#"{"client_id": "abc", "client_id_issued_at": 1720000000}"#;
+        let client = Oauth20ClientInformation::try_from(created.as_slice()).unwrap();
+        assert_eq!(client.client_id, "abc");
+        assert!(client.client_secret.is_none());
+
+        let rejected =
+            br#"{"error": "invalid_redirect_uri", "error_description": "loopback only"}"#;
+        let err = Oauth20ClientRegisterErrorParams::try_from(rejected.as_slice()).unwrap();
+        assert_eq!(
+            err.error,
+            Oauth20ClientRegisterErrorCode::InvalidRedirectUri
+        );
+
+        let unknown = br#"{"error": "not_in_the_registry"}"#;
+        let err = Oauth20ClientRegisterErrorParams::try_from(unknown.as_slice()).unwrap();
+        assert_eq!(err.error, Oauth20ClientRegisterErrorCode::Unknown);
+    }
+}

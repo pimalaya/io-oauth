@@ -225,3 +225,42 @@ impl<'a> Oauth20DeviceAccessTokenRequestParams<'a> {
         self.to_serializer().finish().into_bytes()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use crate::rfc6749::issue_access_token::Oauth20AccessTokenErrorParams;
+
+    /// The wait before the next poll after a poll answered `body`.
+    fn next(body: &str, interval: Duration) -> Option<Duration> {
+        let err = Oauth20AccessTokenErrorParams::try_from(body.as_bytes()).unwrap();
+        err.device_poll_interval(interval)
+    }
+
+    #[test]
+    fn a_pending_authorization_polls_again_at_the_same_pace() {
+        let body = r#"{"error":"authorization_pending"}"#;
+        let interval = Duration::from_secs(5);
+        assert_eq!(next(body, interval), Some(interval));
+    }
+
+    #[test]
+    fn a_slow_down_raises_the_interval_by_five_seconds() {
+        let body = r#"{"error":"slow_down"}"#;
+        let next = next(body, Duration::from_secs(5));
+        assert_eq!(next, Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_slow_down_at_the_largest_interval_does_not_panic() {
+        let body = r#"{"error":"slow_down"}"#;
+        assert_eq!(next(body, Duration::MAX), Some(Duration::MAX));
+    }
+
+    #[test]
+    fn a_denied_authorization_stops_the_polling() {
+        let body = r#"{"error":"access_denied"}"#;
+        assert_eq!(next(body, Duration::from_secs(5)), None);
+    }
+}

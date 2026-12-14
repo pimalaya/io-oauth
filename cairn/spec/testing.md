@@ -6,22 +6,24 @@ status: current
 
 # Testing
 
-Where the tests of the crate live, and the host that runs its coroutines with no socket.
+Where the tests of the crate live and what they run on (GUIDELINES tests-002).
 
-### Requirement: Public-API tests live in tests/
-src/ SHALL hold only unit tests of private items; a test going through the public API SHALL live in tests/, grouped into a few topical files (tests/client.rs, tests/redirect.rs, tests/rfc6749.rs with RFC 7636, tests/rfc7009.rs, tests/rfc7523.rs, tests/rfc7591.rs, tests/rfc8628.rs), one inline module per source module. No API SHALL be widened for a test: a test checking an alphabet or a content type a private item holds states the expected value itself.
+### Requirement: Unit tests live in src/
+A test of a pure function, a parse, a serialisation, an error's message or a decision of a host or a session SHALL live in the `#[cfg(test)] mod tests` closing the file of the item it tests, with the feature gates of that item, and touch no network. A failure policy SHALL be a pure decision a unit test covers: the device wait's retry and backoff (`oauth20_device_poll_retries`, `oauth20_device_poll_backoff`), the redirect listener's filter and read budget (`oauth20_redirect_match`, `oauth20_redirect_read_left`), the registration's request (`Oauth20Session::register_post`). A test checking an alphabet a private item holds names that item.
 
-#### Scenario: A scripted exchange test
-- WHEN a test runs a coroutine of the crate against canned replies
-- THEN it lives in tests/ and runs on the scripted host of tests/scripted/
+#### Scenario: A redirect filter test
+- WHEN a test checks that a stray request to the listener is skipped
+- THEN it lives in src/client/redirect.rs and calls `oauth20_redirect_match` on the request bytes, with no socket
 
-### Requirement: The scripted host
-The scripted host SHALL live in tests/scripted/mod.rs, shared by the test binaries that run coroutines: `script` answers each request over io-http's `Http` vocabulary with the next canned reply of its kind and keeps what was asked, `script_timed` does the same over a vocabulary asking the time too, on a clock no test waits on, `layer` runs a coroutine through io-http's layer over a host answering no network request, and `logged` and `assert_redirect_redacted` check that a redirect shows no secret.
+### Requirement: Coroutines driven by hand in tests/
+A test driving a public coroutine of the crate SHALL live in tests/, in the binary of its RFC (tests/rfc6749.rs, tests/rfc7009.rs, tests/rfc7523.rs, tests/rfc7591.rs, tests/rfc8628.rs), on the one hand driver of the crate, tests/scripted/mod.rs: `script` resumes the coroutine over io-http's `Http` vocabulary and answers each request with the next canned reply of its kind, keeping what was asked; `script_timed` does the same over a vocabulary asking the time too, on a clock starting where the test says and moving by the sleeps asked alone. The driver holds no socket, no host and no catalogue.
 
-### Requirement: Commands run on scripted catalogues
-A test of the commands SHALL run them on an `app!` or `app_async!` catalogue of scripted modules, never a real server: tests/scripted/net.rs checks each network request against the next step and answers it as the step says, matching the network requests with a fallback arm so that a request io-net adds fails as unexpected; tests/scripted/time.rs answers a clock moving by the sleeps asked alone and may interrupt one. Only the redirect listener runs on local sockets (tests/redirect.rs). The examples run on the modules of io-net-std, io-env-std and io-time-std, dev-dependencies.
+#### Scenario: A device wait test
+- WHEN a test waits for a device access token
+- THEN it drives `oauth20_device_access_token_await` with `script_timed`, no second is slept, and the sleeps asked are kept for the test to check
 
-#### Scenario: A device wait in a test
-- GIVEN a catalogue of the scripted net and time modules
-- WHEN a test waits for a device access token through it
-- THEN no second is slept, and the sleeps asked are kept for the test to check
+### Requirement: Log-capturing tests run alone
+The tests installing a capturing `log::set_logger` (each exchange's redirect showing no secret) SHALL live alone in tests/logs.rs, driving each coroutine by hand with `script`.
+
+### Requirement: No module stands in for a host
+No test SHALL run a catalogue whose module is written for the tests, nor a hand-written peer on a socket. Until owner questions Q1 and Q3 of the two-level-tests change are ruled, tests/client.rs keeps `each_device_poll_opens_a_fresh_connection` and `commands_run_on_an_async_catalogue` on the scripted net and time modules of tests/scripted/net.rs and tests/scripted/time.rs; until Q2 is ruled, tests/redirect.rs keeps `a_caller_bound_listener_returns_the_redirect` with the browser played by raw writes on a loopback socket. The examples run on the modules of io-net-std, io-env-std and io-time-std, dev-dependencies.

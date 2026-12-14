@@ -56,12 +56,13 @@ The `std` feature (enabled by default) adds the OS random source for the state a
 An application declares its catalogue once with io-free's `app!`, then calls the commands of `Oauth20Run` on it, lending each the `Oauth20Session` of one authorization server, which holds the client's identity and keeps the connections from command to command:
 
 ```rust,ignore
+use io_free::app;
 use io_oauth::{
     client::{Oauth20Run, Oauth20Session},
     rfc6749::refresh_access_token::Oauth20AccessTokenRefreshParams,
 };
 
-io_free::app! {
+app! {
     net: io_net_std;
     env: io_env_std;
     time: io_time_std;

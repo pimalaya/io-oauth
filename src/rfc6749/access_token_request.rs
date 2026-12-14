@@ -234,3 +234,34 @@ pub fn oauth20_access_token_request<V: Yields<HttpSend>>(
     let send = oauth20_send_body(send, OAUTH20_FORM, params.to_body());
     oauth20_token_send(io, send, "access token")
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{string::String, vec};
+
+    use url::Url;
+
+    use crate::rfc6749::access_token_request::Oauth20AccessTokenRequestParams;
+
+    #[test]
+    fn every_resource_is_its_own_body_pair() {
+        let params = Oauth20AccessTokenRequestParams {
+            code: "code".into(),
+            redirect_uri: None,
+            client_id: "client".into(),
+            client_secret: None,
+            pkce_code_verifier: None,
+            resource: vec![
+                Url::parse("https://api.example.test/jmap").unwrap(),
+                Url::parse("https://dav.example.test/").unwrap(),
+            ],
+        };
+
+        assert_eq!(
+            String::from_utf8(params.to_body()).unwrap(),
+            "grant_type=authorization_code&code=code&client_id=client\
+             &resource=https%3A%2F%2Fapi.example.test%2Fjmap\
+             &resource=https%3A%2F%2Fdav.example.test%2F"
+        );
+    }
+}

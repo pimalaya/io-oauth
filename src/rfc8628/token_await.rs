@@ -187,18 +187,12 @@ where
                 None => return Ok(Err(err)),
             },
             Err(Oauth20DeviceAccessTokenRequestError::SendHttpRequest(err)) => {
-                let interrupted = matches!(
-                    err,
-                    HttpSendError::Connect(NetError::Interrupted)
-                        | HttpSendError::Net(NetError::Interrupted)
-                );
-
-                if interrupted || http_send_error(&err).is_none() {
+                if !oauth20_device_poll_retries(&err) {
                     return Err(Oauth20DeviceAccessTokenRequestError::from(err).into());
                 }
 
                 debug!("device access token poll lost, poll again later");
-                interval = interval.max(interval.saturating_mul(2).min(BACKOFF_MAX));
+                interval = oauth20_device_poll_backoff(interval);
             }
             Err(err) => return Err(err.into()),
         }
@@ -206,6 +200,24 @@ where
         trace!("interval: {interval:?}");
         elapsed = io.now().await.saturating_sub(start);
     }
+}
+
+/// Whether a poll whose exchange failed with `err` is polled again: a
+/// network loss is, an exchange the host interrupted or a request refused
+/// before it was sent is not.
+fn oauth20_device_poll_retries(err: &HttpSendError) -> bool {
+    let interrupted = matches!(
+        err,
+        HttpSendError::Connect(NetError::Interrupted) | HttpSendError::Net(NetError::Interrupted)
+    );
+
+    !interrupted && http_send_error(err).is_some()
+}
+
+/// The wait after a poll lost to the network: `interval` doubled, up to
+/// [`BACKOFF_MAX`], and never lowered.
+fn oauth20_device_poll_backoff(interval: Duration) -> Duration {
+    interval.max(interval.saturating_mul(2).min(BACKOFF_MAX))
 }
 
 /// The device access token await parameters.
@@ -218,4 +230,74 @@ pub struct Oauth20DeviceAccessTokenAwaitParams<'a> {
     /// The device authorization response: its device code, and its
     /// bounded lifetime and polling interval.
     pub device: &'a Oauth20DeviceAuthSuccessParams,
+}
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use alloc::string::ToString;
+
+    use io_http::coroutine::HttpSendError;
+    use io_net::NetError;
+
+    use crate::rfc8628::token_await::{oauth20_device_poll_backoff, oauth20_device_poll_retries};
+
+    fn backoff(secs: u64) -> u64 {
+        oauth20_device_poll_backoff(Duration::from_secs(secs)).as_secs()
+    }
+
+    #[test]
+    fn a_network_failure_doubles_the_next_sleep() {
+        assert_eq!(backoff(5), 10);
+        assert_eq!(backoff(1), 2);
+    }
+
+    #[test]
+    fn repeated_network_failures_stop_doubling_at_one_minute() {
+        let mut interval = 5;
+        let mut sleeps = [0; 6];
+
+        for sleep in &mut sleeps {
+            *sleep = interval;
+            interval = backoff(interval);
+        }
+
+        assert_eq!(sleeps, [5, 10, 20, 40, 60, 60]);
+        assert_eq!(oauth20_device_poll_backoff(Duration::MAX), Duration::MAX);
+    }
+
+    #[test]
+    fn a_network_failure_never_lowers_an_interval_past_one_minute() {
+        assert_eq!(backoff(60), 60);
+        assert_eq!(backoff(65), 65);
+    }
+
+    #[test]
+    fn an_interrupted_exchange_ends_the_poll() {
+        let interrupted = [
+            HttpSendError::Net(NetError::Interrupted),
+            HttpSendError::Connect(NetError::Interrupted),
+        ];
+
+        for err in interrupted {
+            assert!(!oauth20_device_poll_retries(&err), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_ends_the_poll_and_a_network_loss_polls_again() {
+        let refused = HttpSendError::UrlUnsupportedScheme("ftp".to_string());
+        assert!(!oauth20_device_poll_retries(&refused));
+        assert!(!oauth20_device_poll_retries(&HttpSendError::UrlMissingHost));
+
+        let lost = [
+            HttpSendError::Net(NetError::Eof),
+            HttpSendError::Connect(NetError::Eof),
+        ];
+
+        for err in lost {
+            assert!(oauth20_device_poll_retries(&err), "{err:?}");
+        }
+    }
 }
