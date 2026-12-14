@@ -29,6 +29,6 @@ change: two-level-tests
 
 ## D covers
 
-- tests/client.rs `exchanges_to_one_origin_share_a_connection`: io-http tests/layer.rs `send_reuses_the_connection_of_its_origin`, `send_keeps_one_connection_per_origin_and_profile`, `reuse_probe_asks_a_zero_timeout`
+- tests/client.rs `exchanges_to_one_origin_share_a_connection`: io-http src/layer.rs `take_idle_lends_the_connection_of_its_origin_only`, `probe_verdict_finds_alive_only_what_is_silent`, `origin_tells_scheme_host_port_and_profile_apart`; io-http tests/layer.rs `reuse_probe_asks_a_zero_timeout`
 - tests/rfc6749.rs `access_token_request::the_request_goes_on_the_wire_as_a_form_post`: io-http src/rfc9112/request.rs `mod tests` (`host_generated_from_url` and the other request-head tests, moved there from tests/messages.rs `http11_request` by io-http's own change, uncommitted on 2026-12-14)
 - tests/rfc6749.rs `access_token_request::a_header_value_holding_a_line_break_fails_before_any_write`: io-http tests/rfc9112.rs `err_on_header_value_with_line_break_or_nul`
