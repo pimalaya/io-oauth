@@ -280,9 +280,9 @@ pub enum Oauth20TokenRevokeErrorCode {
     UnauthorizedClient,
     /// The server does not support revoking this kind of token.
     UnsupportedTokenType,
-    /// Any unregistered code, kept for provider-specific extensions.
-    #[serde(other)]
-    Unknown,
+    /// Any unregistered code, kept verbatim for provider-specific extensions.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 #[cfg(test)]
@@ -344,6 +344,14 @@ mod tests {
         };
 
         assert_eq!(err.error, Oauth20TokenRevokeErrorCode::UnsupportedTokenType);
+    }
+
+    #[test]
+    fn an_unregistered_code_is_kept_verbatim() {
+        let body = br#"{"error":"not_in_the_registry"}"#;
+        let err = Oauth20TokenRevokeErrorParams::try_from(body.as_slice()).unwrap();
+        let code = Oauth20TokenRevokeErrorCode::Unknown(String::from("not_in_the_registry"));
+        assert_eq!(err.error, code);
     }
 
     #[test]
