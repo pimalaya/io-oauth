@@ -3,9 +3,8 @@
 //! Parses the redirected URL back into an authorization code or an
 //! error, and validates the echoed CSRF state and the RFC 9207 issuer.
 
+use alloc::{borrow::Cow, string::String};
 use core::fmt;
-
-use alloc::borrow::Cow;
 
 use log::debug;
 use serde::{
@@ -35,6 +34,11 @@ impl<'a> Oauth20AuthParams<'a> {
     /// When `expected_issuer` is `Some`, a code from a response naming another
     /// issuer is refused (mix-up defence per RFC 9207 §2.4). Issuers are
     /// compared as strings, and a response naming none passes.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error carries the server's error params by value; \
+        it is only ever built on the error redirect path"
+    )]
     pub fn validate(
         self,
         expected_state: Option<&Oauth20State>,
@@ -214,9 +218,9 @@ pub enum Oauth20AuthErrorCode {
     ///
     /// Refs: <https://datatracker.ietf.org/doc/html/rfc8707#section-3>
     InvalidTarget,
-    /// Any unregistered code, kept for provider-specific extensions.
-    #[serde(other)]
-    Unknown,
+    /// Any unregistered code, kept verbatim for provider-specific extensions.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 #[cfg(test)]
@@ -269,5 +273,28 @@ mod tests {
         let validated = Oauth20AuthParams::from(&url).validate(None, None);
 
         assert_eq!(validated.unwrap(), "c");
+    }
+
+    #[test]
+    fn a_registered_error_code_returns_its_variant() {
+        let url = redirected("error=access_denied&state=s");
+        let Oauth20AuthParams::Error(params) = Oauth20AuthParams::from(&url) else {
+            panic!("expected an error response");
+        };
+
+        assert!(matches!(params.error, Oauth20AuthErrorCode::AccessDenied));
+    }
+
+    #[test]
+    fn an_unregistered_error_code_is_kept_verbatim() {
+        let url = redirected("error=a_ficticious_error_code&state=s");
+        let Oauth20AuthParams::Error(params) = Oauth20AuthParams::from(&url) else {
+            panic!("expected an error response");
+        };
+
+        assert!(matches!(
+            params.error,
+            Oauth20AuthErrorCode::Unknown(code) if code == "a_ficticious_error_code"
+        ));
     }
 }

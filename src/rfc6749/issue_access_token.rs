@@ -211,9 +211,9 @@ pub enum Oauth20AccessTokenErrorCode {
     ///
     /// Refs: <https://datatracker.ietf.org/doc/html/rfc8707#section-3>
     InvalidTarget,
-    /// Any unregistered code, kept for provider-specific extensions.
-    #[serde(other)]
-    Unknown,
+    /// Any unregistered code, kept verbatim for provider-specific extensions.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 fn default_token_type() -> String {
@@ -281,5 +281,29 @@ mod tests {
     fn http_date_with_day_zero_returns_none() {
         let date = parse_http_date("Sat, 00 Mar 2026 00:00:00 GMT");
         assert_eq!(date, None);
+    }
+
+    #[test]
+    fn a_registered_code_returns_its_variant() {
+        let body = br#"{"error":"invalid_grant"}"#;
+        let err = Oauth20AccessTokenErrorParams::try_from(body.as_slice()).unwrap();
+        assert_eq!(err.error, Oauth20AccessTokenErrorCode::InvalidGrant);
+    }
+
+    #[test]
+    fn an_unregistered_code_is_kept_verbatim() {
+        let body = br#"{"error":"a_ficticious_error_code"}"#;
+        let err = Oauth20AccessTokenErrorParams::try_from(body.as_slice()).unwrap();
+        let code = Oauth20AccessTokenErrorCode::Unknown(String::from("a_ficticious_error_code"));
+        assert_eq!(err.error, code);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "did not match any variant of untagged enum Oauth20AccessTokenErrorCode"
+    )]
+    fn a_non_string_code_is_rejected() {
+        let body = br#"{"error":42}"#;
+        Oauth20AccessTokenErrorParams::try_from(body.as_slice()).unwrap();
     }
 }

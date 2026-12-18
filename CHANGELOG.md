@@ -2,9 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres
+to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Fixed
+
+- **BREAKING**: Fixed the `Unknown` arm of `Oauth20AccessTokenErrorCode`, `Oauth20AuthErrorCode`, `Oauth20TokenRevokeErrorCode` and
+  `Oauth20ClientRegisterErrorCode` to keep the unregistered code verbatim, as `Unknown(String)`.
+
+  The token and authorization specs promised any unregistered code was kept verbatim, and the revocation spec now does too; previously the
+  unit variant dropped it, meaning a caller could not tell one unregistered code from another without parsing the body again. A pattern on
+  `Unknown` now becomes `Unknown(_)` or binds the unknown code value.
 
 ## [0.8.0] - 2026-11-21
 
@@ -22,9 +32,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   io-oauth = { version = "0.8", default-features = false, features = ["std"] }
   ```
 
-- **BREAKING**: Changed the `client` feature to gate the coroutines (`rfc6749::access_token_request`, `rfc6749::client_credentials`, `rfc6749::refresh_access_token`, `rfc7009`, `rfc7523::auth_grant`, `rfc7523::client_auth`, `rfc7591::register`, `rfc8628`), the random state and code verifier generators, and the io-http and getrandom dependencies.
+- **BREAKING**: Changed the `client` feature to gate the coroutines (`rfc6749::access_token_request`, `rfc6749::client_credentials`,
+  `rfc6749::refresh_access_token`, `rfc7009`, `rfc7523::auth_grant`, `rfc7523::client_auth`, `rfc7591::register`, `rfc8628`), the random
+  state and code verifier generators, and the io-http and getrandom dependencies.
 
-  It is on by default and implied by `std` and the TLS features. A consumer turning default features off to drive the coroutines itself adds it:
+  It is on by default and implied by `std` and the TLS features. A consumer turning default features off to drive the coroutines itself adds
+  it:
 
   ```toml
   # before
@@ -41,7 +54,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - **BREAKING**: Changed the pimalaya-stream dependency to 0.4.
 
-  Its `tls::Tls` moved the trusted certificate from `cert` to `server`, and gained `client`, the certificate presented when the server asks for one (mutual TLS).
+  Its `tls::Tls` moved the trusted certificate from `cert` to `server`, and gained `client`, the certificate presented when the server asks
+  for one (mutual TLS).
 
 - **BREAKING**: Changed the io-http dependency to 0.8.
 
@@ -52,26 +66,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Added `rfc8628::auth::Oauth20DeviceAuthSuccessParams::lifetime`, the device code lifetime capped at one hour.
 - Added `rfc8628::auth::Oauth20DeviceAuthSuccessParams::poll_interval`, the polling interval kept between 1 and 60 seconds.
 - Added `rfc6749::state::Oauth20State::from_entropy`, building a state from 32 random bytes of the caller.
-- Added `rfc7636::pkce::Oauth20PkceCodeVerifier::from_entropy`, building a verifier from 32 random bytes of the caller (RFC 7636 section 4.1).
+- Added `rfc7636::pkce::Oauth20PkceCodeVerifier::from_entropy`, building a verifier from 32 random bytes of the caller (RFC 7636 section
+  4.1).
 - Added `TryFrom<&[u8]>` for `rfc6749::state::Oauth20State`, failing with `Oauth20StateError`.
 - Added `TryFrom<&[u8]>` for `rfc7636::pkce::Oauth20PkceCodeVerifier`, failing with `Oauth20PkceCodeVerifierError`.
-- Added `to_body` to the request params of `rfc6749::access_token_request`, `rfc6749::refresh_access_token`, `rfc7009::revoke`, `rfc7523::auth_grant`, `rfc7523::client_auth` and `rfc8628::token`, building the form body.
+- Added `to_body` to the request params of `rfc6749::access_token_request`, `rfc6749::refresh_access_token`, `rfc7009::revoke`,
+  `rfc7523::auth_grant`, `rfc7523::client_auth` and `rfc8628::token`, building the form body.
 
 ### Changed
 
-- **BREAKING**: Changed `client::await_redirect` and `client::await_redirect_on` to take the expected state and to wait for the authorization redirect only.
+- **BREAKING**: Changed `client::await_redirect` and `client::await_redirect_on` to take the expected state and to wait for the
+  authorization redirect only.
 
-  The wait ends on a `GET` to the redirect path carrying a `code` or an `error`, and echoing the state when one is given. Any other connection is answered `404 Not Found` and dropped, after at most 5 seconds and an 8 KiB request line. The `200 OK` page no longer claims a success.
+  The wait ends on a `GET` to the redirect path carrying a `code` or an `error`, and echoing the state when one is given. Any other
+  connection is answered `404 Not Found` and dropped, after at most 5 seconds and an 8 KiB request line. The `200 OK` page no longer claims
+  a success.
 
 - **BREAKING**: Changed `rfc6749::auth_response::Oauth20AuthParams::validate` to take the expected issuer (RFC 9207).
 
-  A code from a response naming another issuer fails with the new `Oauth20AuthParamsValidationError::IssuerMismatch`. `Oauth20AuthSuccessParams` carries the `iss` parameter.
+  A code from a response naming another issuer fails with the new `Oauth20AuthParamsValidationError::IssuerMismatch`.
+  `Oauth20AuthSuccessParams` carries the `iss` parameter.
 
-- **BREAKING**: Changed a non-success status without an OAuth error body to end in a new `Status(u16)` error, in the access token, refresh, client credentials, device, JWT bearer and registration coroutines.
+- **BREAKING**: Changed a non-success status without an OAuth error body to end in a new `Status(u16)` error, in the access token, refresh,
+  client credentials, device, JWT bearer and registration coroutines.
 
   It ended in `ParseHttpResponse`, the status lost.
 
-- **BREAKING**: Changed `expires_in` of `rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams` to `Option<u64>`, read from a number or from a numeric string.
+- **BREAKING**: Changed `expires_in` of `rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams` to `Option<u64>`, read from a number
+  or from a numeric string.
 - Changed `token_type` of `rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams` to default to `Bearer` when the server sends none.
 - **BREAKING**: Changed `FromStr` for `rfc7636::pkce::Oauth20PkceCodeVerifier` to refuse a verifier outside 43 to 128 characters.
 
@@ -95,7 +117,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
-- Fixed `client::Oauth20ClientStd::await_device_access_token` panicking or sleeping without end on a server-chosen `expires_in` or `interval`.
+- Fixed `client::Oauth20ClientStd::await_device_access_token` panicking or sleeping without end on a server-chosen `expires_in` or
+  `interval`.
 
   Both are bounded, and no sleep outlasts the device code lifetime.
 
@@ -103,9 +126,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
   It returns `None`, where a release build returned a wrapped date.
 
-- Fixed `client::Oauth20ClientStd` sending the client id and secret of its Basic credentials without the form encoding of RFC 6749 section 2.3.1.
+- Fixed `client::Oauth20ClientStd` sending the client id and secret of its Basic credentials without the form encoding of RFC 6749 section
+  2.3.1.
 
-  Letters, digits and `*-._~` stay literal, `~` included although the form encoding escapes it: a server comparing the raw credentials only knows the literal one. An id or a secret made of these characters is unchanged on the wire.
+  Letters, digits and `*-._~` stay literal, `~` included although the form encoding escapes it: a server comparing the raw credentials only
+  knows the literal one. An id or a secret made of these characters is unchanged on the wire.
 
 - Fixed `Debug` on `rfc6749::access_token_request::Oauth20AccessTokenRequest` printing the pending request, code and client secret included.
 
@@ -117,13 +142,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
   The `client` feature no longer pulls rand, rand_core and chacha20.
 
-- Bumped rsa to 0.10.0, its first stable release, outside the RUSTSEC-2023-0071 range the release candidates fell in (the `jwt-bearer` feature).
+- Bumped rsa to 0.10.0, its first stable release, outside the RUSTSEC-2023-0071 range the release candidates fell in (the `jwt-bearer`
+  feature).
 
 ### Fixed
 
 - Fixed `rfc6749::state::Oauth20State` and `rfc7636::pkce::Oauth20PkceCodeVerifier` generation never repeating a character.
 
-  Each character is now drawn independently, so `new` honours sizes above the alphabet length: `Oauth20PkceCodeVerifier::new(128)` held 66 characters, `Oauth20State::new` stopped at 95.
+  Each character is now drawn independently, so `new` honours sizes above the alphabet length: `Oauth20PkceCodeVerifier::new(128)` held 66
+  characters, `Oauth20State::new` stopped at 95.
 
 ## [0.5.1] - 2026-11-04
 
@@ -144,7 +171,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
   Each entry is one `resource` parameter. A `resource` extra or endpoint parameter replaces them.
 
-- **BREAKING**: Changed `rfc6749::access_token_request::Oauth20AccessTokenRequestParams` to carry `resource`, the RFC 8707 resource indicators.
+- **BREAKING**: Changed `rfc6749::access_token_request::Oauth20AccessTokenRequestParams` to carry `resource`, the RFC 8707 resource
+  indicators.
 
 ## [0.4.1] - 2026-11-03
 
@@ -166,7 +194,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - **BREAKING**: Bumped io-http to 0.6.
 
-  The coroutines take and yield its types, so consumers bump it in step. A token response over 64 KiB of head or 256 MiB of body now fails with `SendHttpRequest`.
+  The coroutines take and yield its types, so consumers bump it in step. A token response over 64 KiB of head or 256 MiB of body now fails
+  with `SendHttpRequest`.
 
 - Raised the minimum supported Rust version from 1.88 to 1.89.
 
@@ -192,7 +221,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - Bumped pimalaya-stream to 0.3.
 
-  Its `Read` and `Write` retry a stream reporting `EAGAIN` for up to a minute before failing with `TimedOut`, and connects arm a socket read deadline. Its `StreamStd` is renamed `stream::Stream`.
+  Its `Read` and `Write` retry a stream reporting `EAGAIN` for up to a minute before failing with `TimedOut`, and connects arm a socket read
+  deadline. Its `StreamStd` is renamed `stream::Stream`.
 
 ## [0.2.3] - 2026-08-15
 
@@ -300,14 +330,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - Migrated every coroutine from io-stream to io-http.
 
-  `new` is infallible, `resume` takes `Option<&[u8]>` and yields `WantsRead` or `WantsWrite`, and an unexpected redirect fails with `Redirect`.
+  `new` is infallible, `resume` takes `Option<&[u8]>` and yields `WantsRead` or `WantsWrite`, and an unexpected redirect fails with
+  `Redirect`.
 
 - Reorganised the modules by RFC: `rfc6749`, `rfc7636`, `rfc8628` and `rfc7591`.
 - Renamed every public type with the `Oauth20` prefix and the `<Verb><Target>` order.
 
   For example `RequestOauth2AccessToken` is now `Oauth20RequestAccessToken` and `State` is now `Oauth20State`.
 
-- Changed `Oauth20IssueAccessTokenSuccessParams::issued_at` from `SystemTime` to optional Unix epoch seconds, read from the HTTP `Date` header.
+- Changed `Oauth20IssueAccessTokenSuccessParams::issued_at` from `SystemTime` to optional Unix epoch seconds, read from the HTTP `Date`
+  header.
 - Changed scope collections from `HashSet` to `BTreeSet`.
 - Changed the authorization URL to keep the query parameters already present in the endpoint.
 - Made the crate-level rustdoc the architecture document.

@@ -189,9 +189,9 @@ pub enum Oauth20ClientRegisterErrorCode {
     /// The software statement presented is not approved for use by this
     /// authorization server.
     UnapprovedSoftwareStatement,
-    /// A code this module does not know (servers may extend the registry).
-    #[serde(other)]
-    Unknown,
+    /// A code this module does not know, kept verbatim (servers may extend the registry).
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 /// Errors that can occur during the coroutine progression.
@@ -375,6 +375,7 @@ mod tests {
 
         let unknown = br#"{"error": "not_in_the_registry"}"#;
         let err = Oauth20ClientRegisterErrorParams::try_from(unknown.as_slice()).unwrap();
-        assert_eq!(err.error, Oauth20ClientRegisterErrorCode::Unknown);
+        let code = Oauth20ClientRegisterErrorCode::Unknown(String::from("not_in_the_registry"));
+        assert_eq!(err.error, code);
     }
 }
