@@ -1,3 +1,5 @@
+//! # JWT bearer client credentials
+//!
 //! JWT bearer client credentials example (RFC 7523 section 2.2).
 //!
 //! Runs the client credentials grant authenticated by a signed JWT
@@ -14,25 +16,51 @@
 //! assertion used as the authorization grant itself, with the scopes
 //! and the impersonated user inside the claims) is one call away:
 //! sign the claims the same way, then exchange them with
-//! `Oauth20ClientStd::request_jwt_bearer_grant`.
+//! `Oauth20Run::oauth20_jwt_bearer_grant_request`.
+//!
+//! The steps: load the signing key and derive the certificate thumbprint
+//! where a certificate is given; sign the client assertion, `iss` and `sub`
+//! both the client, `aud` defaulting to the token endpoint, `iat` and `exp`
+//! from the system clock through the session; exchange the assertion for
+//! an access token on an `app!` catalogue, the scope riding the request
+//! body, not the claims.
 
 use std::{
     env, fs,
     io::{Write, stdin, stdout},
+    sync::Arc,
     time::Duration,
 };
 
 use base64_codec::codec::Base64Codec;
+use env_logger::init;
+use io_free::app;
+use io_net_std::view::NetView;
 use io_oauth::{
-    client::Oauth20ClientStd,
+    client::{Oauth20Run, Oauth20Session},
     rfc7523::{assertion::*, client_auth::*},
 };
-use pimalaya_stream::tls::Tls;
 use secrecy::ExposeSecret;
 use url::Url;
 
+app! {
+    net: io_net_std;
+    env: io_env_std;
+    time: io_time_std;
+}
+
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
 fn main() {
-    env_logger::init();
+    init();
 
     let client_id = match env::var("CLIENT_ID") {
         Ok(id) => id,
@@ -62,9 +90,6 @@ fn main() {
         },
     };
 
-    // NOTE: step 1, load the signing key and derive the certificate
-    // thumbprint where a certificate is given
-
     let pem = fs::read_to_string(&key_path).unwrap();
     let key = match Oauth20JwtBearerKey::from_pkcs8_pem(&pem) {
         Ok(key) => key,
@@ -76,12 +101,9 @@ fn main() {
         x5t_from_der(&cert_der(bytes))
     });
 
-    // NOTE: step 2, sign the client assertion: iss and sub are both
-    // the client, aud defaults to the token endpoint, iat and exp
-    // come from the clock through the std client helper
-
-    let mut client =
-        Oauth20ClientStd::connect(token_uri, &Tls::default(), client_id.as_str()).unwrap();
+    let view = NetView::default();
+    let mut app = App::new(&Config(Arc::new(view)));
+    let mut session = Oauth20Session::new(token_uri, client_id.as_str());
 
     let jti = format!("{:x}", std::process::id());
     let claims = Oauth20JwtBearerClaims {
@@ -91,12 +113,9 @@ fn main() {
         ..Default::default()
     };
 
-    let assertion = client
-        .sign_jwt_bearer_assertion(&key, claims, x5t.as_deref(), Duration::from_secs(600))
+    let assertion = session
+        .jwt_bearer_assertion_sign(&key, claims, x5t.as_deref(), Duration::from_secs(600))
         .unwrap();
-
-    // NOTE: step 3, exchange the assertion for an access token: the
-    // scope rides the request body, not the claims
 
     let params = Oauth20JwtBearerClientCredentialsRequestParams {
         client_id: Some(client_id.as_str().into()),
@@ -104,8 +123,8 @@ fn main() {
         client_assertion: assertion,
     };
 
-    match client
-        .request_jwt_bearer_client_credentials(params)
+    match app
+        .oauth20_jwt_bearer_client_credentials_request(&mut session, params)
         .unwrap()
     {
         Ok(res) => {

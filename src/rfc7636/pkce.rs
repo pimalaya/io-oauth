@@ -1,19 +1,20 @@
+//! # PKCE
+//!
 //! Proof key for code exchange (RFC 7636).
 //!
 //! The code verifier and derived code challenge hardening the
 //! authorization code grant for public clients: the challenge rides
 //! on the authorization request, the verifier on the token exchange.
 
-use core::str::FromStr;
+use core::{error::Error, fmt, str::FromStr};
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
 use base64_codec::codec::{Base64Alphabet, Base64Codec};
 use secrecy::{ExposeSecret, SecretBox};
 use sha2::{Digest, Sha256};
-use thiserror::Error;
 
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 use crate::random::random_chars;
 
 /// unreserved = ALPHA / DIGIT / "-" / "." / "_" / "~"
@@ -27,10 +28,35 @@ pub(crate) const UNRESERVED: [u8; 66] = [
     b'_', b'~',
 ];
 
+/// Errors returned when building a PKCE code verifier out of bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Oauth20PkceCodeVerifierError {
+    /// The verifier is not 43 to 128 bytes long.
+    InvalidLength(usize),
+    /// The verifier holds a byte outside the unreserved set.
+    InvalidByte(u8),
+}
+
+impl fmt::Display for Oauth20PkceCodeVerifierError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLength(len) => {
+                write!(
+                    f,
+                    "Invalid PKCE code verifier length {len}, expected 43 to 128"
+                )
+            }
+            Self::InvalidByte(byte) => write!(f, "Invalid PKCE code verifier byte 0x{byte:x}"),
+        }
+    }
+}
+
+impl Error for Oauth20PkceCodeVerifierError {}
+
 /// The PKCE code challenge sent on the authorization request.
 ///
 /// Refs: <https://datatracker.ietf.org/doc/html/rfc7636#section-4.2>
-#[cfg_attr(feature = "client", derive(Default))]
+#[cfg_attr(feature = "std", derive(Default))]
 #[derive(Clone, Debug)]
 pub struct Oauth20PkceCodeChallenge {
     /// The transformation applied to the verifier.
@@ -90,7 +116,7 @@ impl Oauth20PkceCodeVerifier {
     /// Generates a random verifier of `size` unreserved bytes (clamped 43-128).
     ///
     /// Panics when the OS random source fails.
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     pub fn new(size: u8) -> Self {
         // NOTE: code-verifier = 43*128unreserved
         let size = size.clamp(43, 128) as usize;
@@ -115,7 +141,7 @@ impl Oauth20PkceCodeVerifier {
     }
 }
 
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 impl Default for Oauth20PkceCodeVerifier {
     /// Generates a random verifier of 43 unreserved bytes.
     ///
@@ -152,17 +178,6 @@ impl FromStr for Oauth20PkceCodeVerifier {
     }
 }
 
-/// Errors returned when building a PKCE code verifier out of bytes.
-#[derive(Clone, Debug, Eq, PartialEq, Error)]
-pub enum Oauth20PkceCodeVerifierError {
-    /// The verifier is not 43 to 128 bytes long.
-    #[error("Invalid PKCE code verifier length {0}, expected 43 to 128")]
-    InvalidLength(usize),
-    /// The verifier holds a byte outside the unreserved set.
-    #[error("Invalid PKCE code verifier byte 0x{0:x}")]
-    InvalidByte(u8),
-}
-
 /// Encodes `bytes` in unpadded base64url, as the `S256` challenge needs.
 ///
 /// Refs: <https://datatracker.ietf.org/doc/html/rfc7636#appendix-A>
@@ -184,7 +199,12 @@ fn base64url(bytes: &[u8]) -> String {
 mod tests {
     use core::str::FromStr;
 
-    use crate::rfc7636::pkce::*;
+    #[cfg(feature = "std")]
+    use crate::rfc7636::pkce::UNRESERVED;
+    use crate::rfc7636::pkce::{
+        Oauth20PkceCodeChallenge, Oauth20PkceCodeChallengeMethod, Oauth20PkceCodeVerifier,
+        Oauth20PkceCodeVerifierError,
+    };
 
     /// The RFC 7636 Appendix B example, whose challenge holds a `-`.
     #[test]
@@ -247,7 +267,7 @@ mod tests {
     }
 
     /// Longer than the 66-character alphabet, so characters repeat.
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     #[test]
     fn a_128_byte_verifier_holds_128_unreserved_bytes() {
         let verifier = Oauth20PkceCodeVerifier::new(128);
@@ -256,14 +276,14 @@ mod tests {
         assert!(verifier.expose().iter().all(|b| UNRESERVED.contains(b)));
     }
 
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     #[test]
     fn verifier_sizes_clamp_to_43_and_128() {
         assert_eq!(Oauth20PkceCodeVerifier::new(0).expose().len(), 43);
         assert_eq!(Oauth20PkceCodeVerifier::new(255).expose().len(), 128);
     }
 
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     #[test]
     fn the_default_verifier_holds_43_unreserved_bytes() {
         let verifier = Oauth20PkceCodeVerifier::default();

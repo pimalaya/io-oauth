@@ -1,24 +1,53 @@
+//! # Authorization code grant
+//!
+//! Authorization code grant example (RFC 6749 section 4.1).
+//!
+//! Builds the authorization URL the user browses to, reads back the
+//! redirected URL the user pastes, checks its state, then exchanges the
+//! code for an access token on an `app!` catalogue.
+//!
+//! Inputs come from the environment or interactive prompts: CLIENT_ID,
+//! REDIRECT_URI, SCOPE, AUTHORIZATION_URI and TOKEN_URI.
+
 use std::{
     borrow::Cow,
     collections::BTreeMap,
     env,
-    io::{Read, Write, stdin, stdout},
-    net::TcpStream,
+    io::{Write, stdin, stdout},
     sync::Arc,
 };
 
-use io_http::rfc9110::request::HttpRequest;
-use io_oauth::rfc6749::{
-    access_token_request::*, auth_request::Oauth20AuthRequestParams,
-    auth_response::Oauth20AuthParams, state::Oauth20State,
+use env_logger::init;
+use io_free::app;
+use io_net_std::view::NetView;
+use io_oauth::{
+    client::{Oauth20Run, Oauth20Session},
+    rfc6749::{
+        access_token_request::*, auth_request::Oauth20AuthRequestParams,
+        auth_response::Oauth20AuthParams, state::Oauth20State,
+    },
 };
-use rustls::{ClientConfig, ClientConnection, StreamOwned};
-use rustls_platform_verifier::ConfigVerifierExt;
 use secrecy::ExposeSecret;
 use url::Url;
 
+app! {
+    net: io_net_std;
+    env: io_env_std;
+    time: io_time_std;
+}
+
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
 fn main() {
-    env_logger::init();
+    init();
 
     let client_id = match env::var("CLIENT_ID") {
         Ok(id) => id,
@@ -45,11 +74,6 @@ fn main() {
         Err(_) => read_line("Token URL?").parse().unwrap(),
     };
 
-    let mut stream = connect(&token_uri);
-
-    // NOTE: step 1, authorization request: build the URL the user
-    // browses to
-
     let state = Oauth20State::default();
     let auth_uri = Oauth20AuthRequestParams {
         client_id: client_id.as_str().into(),
@@ -66,9 +90,6 @@ fn main() {
     println!("Navigate to the following URI: {auth_uri}");
     println!();
 
-    // NOTE: step 2, authorization response: extract the code and
-    // check the states
-
     let redirected_uri: Url = read_line("Redirected URI?").parse().unwrap();
     println!();
 
@@ -82,17 +103,9 @@ fn main() {
         panic!("states mismatch");
     }
 
-    // NOTE: step 3, access token request: send the request
-
-    let host = token_uri.host_str().unwrap();
-    let port = token_uri.port_or_known_default().unwrap();
-    let request = HttpRequest {
-        method: "POST".into(),
-        url: token_uri.clone(),
-        headers: Vec::new(),
-        body: Vec::new(),
-    }
-    .header("Host", format!("{host}:{port}"));
+    let view = NetView::default();
+    let mut app = App::new(&Config(Arc::new(view)));
+    let mut session = Oauth20Session::new(token_uri, client_id.as_str());
 
     let params = Oauth20AccessTokenRequestParams {
         code: response_params.code,
@@ -103,26 +116,10 @@ fn main() {
         resource: Vec::new(),
     };
 
-    let mut send = Oauth20AccessTokenRequest::new(request, params);
-    let mut buf = [0u8; 4096];
-    let mut arg: Option<&[u8]> = None;
-
-    let res = loop {
-        match send.resume(arg.take()) {
-            Oauth20AccessTokenRequestResult::Ok(res) => break res,
-            Oauth20AccessTokenRequestResult::WantsRead => {
-                let n = stream.read(&mut buf).unwrap();
-                arg = Some(&buf[..n]);
-            }
-            Oauth20AccessTokenRequestResult::WantsWrite(bytes) => stream.write_all(&bytes).unwrap(),
-            Oauth20AccessTokenRequestResult::Err(err) => panic!("send request error: {err}"),
-        }
-    };
-
-    // NOTE: step 4, access token response: extract the access token
-    // and the potential refresh token
-
-    match res {
+    match app
+        .oauth20_access_token_request(&mut session, params)
+        .unwrap()
+    {
         Ok(res) => {
             println!("access token: {:?}", res.access_token.expose_secret());
             println!();
@@ -146,23 +143,4 @@ fn read_line(prompt: &str) -> String {
     stdin().read_line(&mut line).unwrap();
 
     line.trim().to_owned()
-}
-
-trait StreamExt: Read + Write {}
-impl<T: Read + Write> StreamExt for T {}
-
-fn connect(url: &Url) -> Box<dyn StreamExt> {
-    let domain = url.domain().unwrap();
-
-    if url.scheme().eq_ignore_ascii_case("https") {
-        let config = ClientConfig::with_platform_verifier().unwrap();
-        let server_name = domain.to_string().try_into().unwrap();
-        let conn = ClientConnection::new(Arc::new(config), server_name).unwrap();
-        let tcp = TcpStream::connect((domain.to_string(), 443)).unwrap();
-        let tls = StreamOwned::new(conn, tcp);
-        Box::new(tls)
-    } else {
-        let tcp = TcpStream::connect((domain.to_string(), 80)).unwrap();
-        Box::new(tcp)
-    }
 }

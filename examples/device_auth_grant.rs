@@ -1,15 +1,48 @@
+//! # Device authorization grant
+//!
+//! Device authorization grant example (RFC 8628).
+//!
+//! Requests a device and user code pair, shows the user where to enter
+//! the code, then polls the token endpoint until the user completes the
+//! flow, the catalogue's time module sleeping between polls.
+//!
+//! Inputs come from the environment or interactive prompts: CLIENT_ID,
+//! SCOPE, DEVICE_AUTHORIZATION_URI and TOKEN_URI.
+
 use std::{
     env,
     io::{Write, stdin, stdout},
+    sync::Arc,
 };
 
-use io_oauth::{client::Oauth20ClientStd, rfc8628::auth::*};
-use pimalaya_stream::tls::Tls;
+use env_logger::init;
+use io_free::app;
+use io_net_std::view::NetView;
+use io_oauth::{
+    client::{Oauth20Run, Oauth20Session},
+    rfc8628::auth::*,
+};
 use secrecy::ExposeSecret;
 use url::Url;
 
+app! {
+    net: io_net_std;
+    env: io_env_std;
+    time: io_time_std;
+}
+
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
 fn main() {
-    env_logger::init();
+    init();
 
     let client_id = match env::var("CLIENT_ID") {
         Ok(id) => id,
@@ -31,19 +64,17 @@ fn main() {
         Err(_) => read_line("Token URL?").parse().unwrap(),
     };
 
-    let tls = Tls::default();
-    let mut client = Oauth20ClientStd::connect(token_uri, &tls, client_id.as_str()).unwrap();
-
-    // NOTE: step 1, device authorization request: obtain the device
-    // and user codes
+    let view = NetView::default();
+    let mut app = App::new(&Config(Arc::new(view)));
+    let mut session = Oauth20Session::new(token_uri, client_id.as_str());
 
     let params = Oauth20DeviceAuthRequestParams {
         client_id: client_id.as_str().into(),
         scope: scope.split_whitespace().map(Into::into).collect(),
     };
 
-    let device = match client
-        .request_device_auth(&device_auth_uri, params)
+    let device = match app
+        .oauth20_device_auth_request(&mut session, &device_auth_uri, params)
         .unwrap()
     {
         Ok(device) => device,
@@ -60,10 +91,10 @@ fn main() {
     }
     println!();
 
-    // NOTE: step 2, device access token request: poll the token
-    // endpoint until the user completes the flow
-
-    match client.await_device_access_token(&tls, &device).unwrap() {
+    match app
+        .oauth20_device_access_token_await(&mut session, &device)
+        .unwrap()
+    {
         Ok(res) => {
             println!("access token: {:?}", res.access_token.expose_secret());
             println!();

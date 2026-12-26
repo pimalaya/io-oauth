@@ -1,3 +1,5 @@
+//! # Client sources
+//!
 //! The ways a client obtains its registration, in preference order.
 
 /// The ways a client obtains its registration against an

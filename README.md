@@ -2,11 +2,12 @@
 
 OAuth client library for Rust
 
-This library is composed of 3 feature-gated layers:
+This library is composed of 2 layers, both no_std, behind the `client` feature (enabled by default):
 
-- Low-level **I/O-free** coroutines: no_std-compatible state machines containing the whole OAuth logic, usable anywhere (`client` feature, enabled by default)
-- Mid-level **light client**: a standard, blocking client wrapping a stream you opened yourself (`std` feature)
-- High-level **full client**: the light client plus TCP connections and TLS negotiations handled for you (`rustls-ring`, `rustls-aws` or `native-tls` feature, each implying `std`)
+- Low-level **I/O-free** coroutines on [io-free](https://github.com/pimalaya/io-free): `async fn`s containing the whole OAuth logic, each asking one HTTP exchange of its host through [io-http](https://github.com/pimalaya/io-http), run by any host, blocking or async
+- High-level **commands**: `Oauth20Run` and `Oauth20RunAsync`, io-free's runners extended with the OAuth exchanges, called on the application's `app!` catalogue; the sockets, TLS, proxy and clock belong to its net and time modules ([io-net-std](https://github.com/pimalaya/io-net-std) and [io-time-std](https://github.com/pimalaya/io-time-std) ship them)
+
+The `std` feature (enabled by default) adds the OS random source for the state and the PKCE verifier, and the local listener waiting for the authorization redirect.
 
 ## Table of contents
 
@@ -22,14 +23,14 @@ This library is composed of 3 feature-gated layers:
 
 ## Features
 
-- **I/O-free coroutines**: no_std state machines, usable from any blocking or async runtime.
+- **I/O-free coroutines**: no_std `async fn`s, usable from any blocking or async runtime.
 - **Authorization code grant with PKCE**: the browser-redirect sign-in flow, safe for public clients.
 - **Device authorization grant**: sign in by typing a short code on another device.
 - **Client credentials grant**: machine-to-machine tokens, with no end user involved.
 - **JWT bearer assertions**: headless sign-in with a signed JWT (requires `jwt-bearer` feature).
 - **Token refresh**: trade a refresh token for a fresh access token.
 - **Dynamic client registration**: register a public client on the fly, no provider console needed.
-- **Full client**: standard blocking client with TLS via Rustls (`rustls-ring` default, `rustls-aws`) or Native TLS (`native-tls`).
+- **Commands on any runtime**: blocking or async, the same commands run on the application's catalogue, whatever its net and time modules.
 
 > [!TIP]
 > I/O OAuth is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate the client layers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-oauth/latest/features).
@@ -51,6 +52,30 @@ This library is composed of 3 feature-gated layers:
 [8628]: https://www.rfc-editor.org/rfc/rfc8628
 
 ## Usage
+
+An application declares its catalogue once with io-free's `app!`, then calls the commands of `Oauth20Run` on it, lending each the `Oauth20Session` of one authorization server, which holds the client's identity and keeps the connections from command to command:
+
+```rust,ignore
+use io_free::app;
+use io_oauth::{
+    client::{Oauth20Run, Oauth20Session},
+    rfc6749::refresh_access_token::Oauth20AccessTokenRefreshParams,
+};
+
+app! {
+    net: io_net_std;
+    env: io_env_std;
+    time: io_time_std;
+}
+
+let mut app = App::new(&config);
+let mut session = Oauth20Session::new(token_endpoint, "client-id");
+
+let params = Oauth20AccessTokenRefreshParams::new("client-id", "refresh-token");
+let token = app.oauth20_access_token_refresh(&mut session, params)?;
+```
+
+An async catalogue (`app_async!`) runs the same commands through `Oauth20RunAsync`, each a `Send` future.
 
 See documentation at [docs.rs](https://docs.rs/io-oauth/latest/io_oauth).
 

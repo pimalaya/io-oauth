@@ -35,6 +35,6 @@ Check the structure yourself against the strict rules (CAIRN.md §8): a discover
 - Check the bare core too: `cargo build --no-default-features` must stay no_std, with no std leak.
 - Never adjust production code to fit a test: adjust the test to match correct behaviour.
 - No em dashes in prose, per the Pimalaya guidelines.
-- Public items carry the version-scoped `Oauth20` prefix, read largest scope first (`Oauth20DeviceAuthRequest`, never `DeviceAuthRequest`). RFC wire tokens keep their spelling, so `authorization_pending` is never shortened to match the `auth` prefix.
+- Public items carry the version-scoped `Oauth20` prefix, read largest scope first (`Oauth20DeviceAuthRequestError`, never `DeviceAuthRequestError`). RFC wire tokens keep their spelling, so `authorization_pending` is never shortened to match the `auth` prefix.
 - New RFC coverage lands as its own `rfcNNNN` module, never inside an existing one.
 - A user-facing change also lands in CHANGELOG.md, which is a release-scoped roll-up over the Cairn log, not a replacement for it.

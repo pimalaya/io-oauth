@@ -1,3 +1,5 @@
+//! # Authorization request
+//!
 //! Authorization request (RFC 6749 section 4.1.1).
 //!
 //! Builds the authorization URL the end user browses to, opening the
@@ -38,14 +40,20 @@ pub struct Oauth20AuthRequestParams<'a> {
     pub state: Option<Cow<'a, Oauth20State>>,
     /// The PKCE code challenge, when the flow uses PKCE (RFC 7636).
     pub pkce_code_challenge: Option<Cow<'a, Oauth20PkceCodeChallenge>>,
-    /// The resources the token is meant for, one `resource` parameter each.
+    /// The resources the token is meant for, one `resource` parameter each,
+    /// sent as written.
+    ///
+    /// Each is an absolute URI, or the bare hostname of a server speaking no
+    /// HTTP (`imap.example.com`), which the profile of
+    /// draft-ietf-mailmaint-oauth-public adds to the RFC.
     ///
     /// A server bound to a resource refuses a request without it, with the
     /// `invalid_target` error. Empty sends none; an extra or an endpoint
     /// parameter named `resource` replaces them all.
     ///
-    /// Refs: <https://datatracker.ietf.org/doc/html/rfc8707#section-2>
-    pub resource: Vec<Url>,
+    /// Refs: <https://datatracker.ietf.org/doc/html/rfc8707#section-2>,
+    /// <https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public#section-5.2>
+    pub resource: Vec<Cow<'a, str>>,
     /// Extra query parameters appended to the authorization URL.
     ///
     /// Carries provider-specific parameters not covered by the typed fields
@@ -114,7 +122,7 @@ impl Oauth20AuthRequestParams<'_> {
 
         if !params.contains_key("resource") {
             for resource in &self.resource {
-                qm.append_pair("resource", resource.as_str());
+                qm.append_pair("resource", resource);
             }
         }
 
@@ -129,22 +137,21 @@ mod tests {
         borrow::Cow,
         collections::{BTreeMap, BTreeSet},
         string::String,
-        vec,
         vec::Vec,
     };
 
     use url::Url;
 
-    use crate::rfc6749::auth_request::*;
+    use crate::rfc6749::auth_request::Oauth20AuthRequestParams;
 
-    fn params(resource: Vec<Url>) -> Oauth20AuthRequestParams<'static> {
+    fn params(resource: &[&'static str]) -> Oauth20AuthRequestParams<'static> {
         Oauth20AuthRequestParams {
             client_id: Cow::Borrowed("client"),
             redirect_uri: None,
             scope: BTreeSet::new(),
             state: None,
             pkce_code_challenge: None,
-            resource,
+            resource: resource.iter().copied().map(Cow::Borrowed).collect(),
             extras: BTreeMap::new(),
         }
     }
@@ -159,21 +166,22 @@ mod tests {
     #[test]
     fn every_resource_is_its_own_parameter() {
         let endpoint = Url::parse("https://example.test/authorize").unwrap();
-        let params = params(vec![
-            Url::parse("https://api.example.test/jmap").unwrap(),
-            Url::parse("https://dav.example.test/").unwrap(),
-        ]);
+        let resources = [
+            "https://api.example.test/jmap",
+            "https://dav.example.test",
+            "imap.example.test",
+        ];
 
         assert_eq!(
-            resources_of(&params.build_url(&endpoint)),
-            ["https://api.example.test/jmap", "https://dav.example.test/"]
+            resources_of(&params(&resources).build_url(&endpoint)),
+            resources
         );
     }
 
     #[test]
     fn a_resource_extra_replaces_the_typed_resources() {
         let endpoint = Url::parse("https://example.test/authorize").unwrap();
-        let mut params = params(vec![Url::parse("https://typed.example.test/").unwrap()]);
+        let mut params = params(&["https://typed.example.test/"]);
         params
             .extras
             .insert("resource".into(), "https://extra.example.test/".into());

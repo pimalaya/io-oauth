@@ -1,3 +1,5 @@
+//! # JWT bearer assertion
+//!
 //! JWT bearer assertion format and signing (RFC 7523 section 3).
 //!
 //! The claim set carried by a JWT bearer assertion, and the RS256
@@ -10,12 +12,15 @@
 //! feature since they pull the rsa and sha1 crates.
 
 #[cfg(feature = "jwt-bearer")]
-use alloc::vec::Vec;
+use core::{error::Error, fmt};
+
 use alloc::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     string::String,
 };
+#[cfg(feature = "jwt-bearer")]
+use alloc::{boxed::Box, vec::Vec};
 
 #[cfg(feature = "jwt-bearer")]
 use base64_codec::codec::{Base64Alphabet, Base64Codec};
@@ -24,9 +29,9 @@ use log::{debug, trace};
 #[cfg(feature = "jwt-bearer")]
 use rsa::{
     PrivateKey,
-    pkcs1::{self, DecodeRsaPrivateKey},
+    pkcs1::DecodeRsaPrivateKey,
     pkcs1v15::SigningKey,
-    pkcs8::{self, DecodePrivateKey},
+    pkcs8::DecodePrivateKey,
     signature::{SignatureEncoding, Signer},
 };
 #[cfg(feature = "jwt-bearer")]
@@ -37,8 +42,89 @@ use serde_json::Value;
 use sha1::Sha1;
 #[cfg(feature = "jwt-bearer")]
 use sha2::{Digest, Sha256};
+
+/// Errors that can occur while parsing a signing key.
 #[cfg(feature = "jwt-bearer")]
-use thiserror::Error;
+#[derive(Debug)]
+pub enum Oauth20JwtBearerKeyError {
+    /// The PKCS#8 private key could not be parsed.
+    Pkcs8(Box<dyn Error + Send + Sync>),
+    /// The PKCS#1 private key could not be parsed.
+    Pkcs1(Box<dyn Error + Send + Sync>),
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl fmt::Display for Oauth20JwtBearerKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pkcs8(_) => f.write_str("Parse PKCS#8 RSA private key"),
+            Self::Pkcs1(_) => f.write_str("Parse PKCS#1 RSA private key"),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl Error for Oauth20JwtBearerKeyError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Pkcs8(err) => Some(err.as_ref()),
+            Self::Pkcs1(err) => Some(err.as_ref()),
+        }
+    }
+}
+
+/// The error of a PKCS#8 key that does not parse.
+#[cfg(feature = "jwt-bearer")]
+fn pkcs8(err: rsa::pkcs8::Error) -> Oauth20JwtBearerKeyError {
+    Oauth20JwtBearerKeyError::Pkcs8(Box::new(err))
+}
+
+/// The error of a PKCS#1 key that does not parse.
+#[cfg(feature = "jwt-bearer")]
+fn pkcs1(err: rsa::pkcs1::Error) -> Oauth20JwtBearerKeyError {
+    Oauth20JwtBearerKeyError::Pkcs1(Box::new(err))
+}
+
+/// Errors that can occur while signing an assertion.
+#[cfg(feature = "jwt-bearer")]
+#[derive(Debug)]
+pub enum Oauth20JwtBearerSignError {
+    /// The claim set leaves the required `exp` claim unset.
+    MissingExpClaim,
+    /// The header or claims could not be serialized to JSON.
+    Serialize(serde_json::Error),
+    /// The RS256 signature could not be produced.
+    Sign(Box<dyn Error + Send + Sync>),
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl fmt::Display for Oauth20JwtBearerSignError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingExpClaim => f.write_str("Missing exp claim in JWT bearer assertion"),
+            Self::Serialize(_) => f.write_str("Serialize JWT bearer assertion"),
+            Self::Sign(_) => f.write_str("Sign JWT bearer assertion"),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl Error for Oauth20JwtBearerSignError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::MissingExpClaim => None,
+            Self::Serialize(err) => Some(err),
+            Self::Sign(err) => Some(err.as_ref()),
+        }
+    }
+}
+
+#[cfg(feature = "jwt-bearer")]
+impl From<serde_json::Error> for Oauth20JwtBearerSignError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Serialize(err)
+    }
+}
 
 /// The claim set of a JWT bearer assertion.
 ///
@@ -121,33 +207,6 @@ struct Header<'a> {
     x5t: Option<&'a str>,
 }
 
-/// Errors that can occur while parsing a signing key.
-#[cfg(feature = "jwt-bearer")]
-#[derive(Debug, Error)]
-pub enum Oauth20JwtBearerKeyError {
-    /// The PKCS#8 private key could not be parsed.
-    #[error("Parse PKCS#8 RSA private key: {0}")]
-    Pkcs8(#[from] pkcs8::Error),
-    /// The PKCS#1 private key could not be parsed.
-    #[error("Parse PKCS#1 RSA private key: {0}")]
-    Pkcs1(#[from] pkcs1::Error),
-}
-
-/// Errors that can occur while signing an assertion.
-#[cfg(feature = "jwt-bearer")]
-#[derive(Debug, Error)]
-pub enum Oauth20JwtBearerSignError {
-    /// The claim set leaves the required `exp` claim unset.
-    #[error("Missing exp claim in JWT bearer assertion")]
-    MissingExpClaim,
-    /// The header or claims could not be serialized to JSON.
-    #[error("Serialize JWT bearer assertion: {0}")]
-    Serialize(#[from] serde_json::Error),
-    /// The RS256 signature could not be produced.
-    #[error("Sign JWT bearer assertion: {0}")]
-    Sign(#[from] rsa::signature::Error),
-}
-
 /// The RSA private key signing JWT bearer assertions with RS256.
 ///
 /// Parsed from PKCS#8 or PKCS#1, PEM or DER. RS256 (RSASSA-PKCS1-v1_5
@@ -184,14 +243,14 @@ impl Oauth20JwtBearerKey {
     /// (`-----BEGIN PRIVATE KEY-----`).
     pub fn from_pkcs8_pem(pem: &str) -> Result<Self, Oauth20JwtBearerKeyError> {
         Ok(Self {
-            key: SigningKey::new(PrivateKey::from_pkcs8_pem(pem)?),
+            key: SigningKey::new(PrivateKey::from_pkcs8_pem(pem).map_err(pkcs8)?),
         })
     }
 
     /// Parses a signing key from PKCS#8 DER bytes.
     pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, Oauth20JwtBearerKeyError> {
         Ok(Self {
-            key: SigningKey::new(PrivateKey::from_pkcs8_der(der)?),
+            key: SigningKey::new(PrivateKey::from_pkcs8_der(der).map_err(pkcs8)?),
         })
     }
 
@@ -199,14 +258,14 @@ impl Oauth20JwtBearerKey {
     /// (`-----BEGIN RSA PRIVATE KEY-----`).
     pub fn from_pkcs1_pem(pem: &str) -> Result<Self, Oauth20JwtBearerKeyError> {
         Ok(Self {
-            key: SigningKey::new(PrivateKey::from_pkcs1_pem(pem)?),
+            key: SigningKey::new(PrivateKey::from_pkcs1_pem(pem).map_err(pkcs1)?),
         })
     }
 
     /// Parses a signing key from PKCS#1 DER bytes.
     pub fn from_pkcs1_der(der: &[u8]) -> Result<Self, Oauth20JwtBearerKeyError> {
         Ok(Self {
-            key: SigningKey::new(PrivateKey::from_pkcs1_der(der)?),
+            key: SigningKey::new(PrivateKey::from_pkcs1_der(der).map_err(pkcs1)?),
         })
     }
 
@@ -241,7 +300,8 @@ impl Oauth20JwtBearerKey {
         jws.push('.');
         jws.push_str(&base64url(payload.as_bytes()));
 
-        let signature = self.key.try_sign(jws.as_bytes())?;
+        let signature = self.key.try_sign(jws.as_bytes());
+        let signature = signature.map_err(|err| Oauth20JwtBearerSignError::Sign(Box::new(err)))?;
         jws.push('.');
         jws.push_str(&base64url(&signature.to_bytes()));
 
@@ -302,7 +362,10 @@ mod tests {
     use serde_json::{Value, json};
     use sha2::Sha256;
 
-    use crate::rfc7523::assertion::*;
+    use crate::rfc7523::assertion::{
+        Oauth20JwtBearerClaims, Oauth20JwtBearerKey, Oauth20JwtBearerSignError, base64url,
+        x5t_from_der,
+    };
 
     /// Deterministic 2048-bit test key, the RustCrypto pkcs8 crate's
     /// rsa2048-priv.pem example.

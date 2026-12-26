@@ -1,3 +1,5 @@
+//! # CSRF state
+//!
 //! Opaque state value used for CSRF protection (RFC 6749 section
 //! 10.12).
 //!
@@ -14,9 +16,8 @@ use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error, Visitor},
 };
-use thiserror::Error as ThisError;
 
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 use crate::{random::random_chars, rfc7636::pkce::UNRESERVED};
 
 // NOTE: VSCHAR = %x20-7E
@@ -28,6 +29,26 @@ const VSCHAR: [u8; 95] = [
     0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F,
     0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E,
 ];
+
+/// Errors returned when building a state out of bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Oauth20StateError {
+    /// The state holds no byte.
+    Empty,
+    /// The state holds a byte outside the VSCHAR set.
+    InvalidByte(u8),
+}
+
+impl fmt::Display for Oauth20StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("Invalid empty state"),
+            Self::InvalidByte(byte) => write!(f, "Invalid state byte 0x{byte:x}"),
+        }
+    }
+}
+
+impl core::error::Error for Oauth20StateError {}
 
 /// The value used to prevent CSRF attacks.
 ///
@@ -43,7 +64,7 @@ impl Oauth20State {
     /// Generates a random state of `size` unreserved bytes.
     ///
     /// Panics when the OS random source fails.
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     pub fn new(size: u8) -> Self {
         let random = random_chars(&UNRESERVED, size as usize);
         Self(SecretBox::from(random))
@@ -80,7 +101,7 @@ impl PartialEq for Oauth20State {
     }
 }
 
-#[cfg(feature = "client")]
+#[cfg(feature = "std")]
 impl Default for Oauth20State {
     /// Generates a random state of 32 unreserved bytes.
     ///
@@ -107,17 +128,6 @@ impl TryFrom<&[u8]> for Oauth20State {
 
         Ok(Self(SecretBox::from(bytes.to_vec())))
     }
-}
-
-/// Errors returned when building a state out of bytes.
-#[derive(Clone, Debug, Eq, PartialEq, ThisError)]
-pub enum Oauth20StateError {
-    /// The state holds no byte.
-    #[error("Invalid empty state")]
-    Empty,
-    /// The state holds a byte outside the VSCHAR set.
-    #[error("Invalid state byte 0x{0:x}")]
-    InvalidByte(u8),
 }
 
 impl Serialize for Oauth20State {
@@ -154,12 +164,17 @@ impl<'de> Visitor<'de> for StateVisitor {
 
 #[cfg(test)]
 mod tests {
-    use serde::de::value::{Error, StrDeserializer};
+    use serde::{
+        Deserialize,
+        de::value::{Error, StrDeserializer},
+    };
 
-    use crate::rfc6749::state::*;
+    use crate::rfc6749::state::{Oauth20State, Oauth20StateError};
+    #[cfg(feature = "std")]
+    use crate::rfc7636::pkce::UNRESERVED;
 
     /// Longer than the 66-character alphabet, so characters repeat.
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     #[test]
     fn a_255_byte_state_holds_255_unreserved_bytes() {
         let state = Oauth20State::new(255);
@@ -168,7 +183,7 @@ mod tests {
         assert!(state.expose().iter().all(|b| UNRESERVED.contains(b)));
     }
 
-    #[cfg(feature = "client")]
+    #[cfg(feature = "std")]
     #[test]
     fn the_default_state_holds_32_unreserved_bytes() {
         let state = Oauth20State::default();
