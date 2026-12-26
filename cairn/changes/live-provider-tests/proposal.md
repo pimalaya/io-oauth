@@ -30,7 +30,7 @@ Per-provider integration suites in tests/, shaped like io-imap's tests/gmail.rs 
 Each provider file holds two modules, so CI can filter by path:
 
 - `anonymous::` needs network access only. It uses made-up client ids, the Pimalaya public client ids (not secrets) or bogus tokens, so it touches no account and runs on every push, forks included.
-- `credentialed::` needs org secrets and runs in a job guarded by `if: github.repository == 'pimalaya/io-oauth'`.
+- `credentialed::` needs org secrets and runs in a job guarded by `if: github.repository == 'io-free/io-oauth'`.
 
 A third tier, refresh with a human-seeded refresh token, stays a manual local check (see below), never CI.
 

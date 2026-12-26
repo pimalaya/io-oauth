@@ -1,5 +1,5 @@
 [sources]
-allow-org.github = ["pimalaya"]
+allow-org.github = ["io-free"]
 unknown-registry = "deny"
 unknown-git = "deny"
 

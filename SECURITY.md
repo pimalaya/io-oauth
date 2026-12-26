@@ -9,4 +9,4 @@
 
 ## Reporting a Vulnerability
 
-https://github.com/pimalaya/io-oauth/issues
+https://github.com/io-free/io-oauth/issues

@@ -39,7 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **BREAKING**: Changed the `resource` of `Oauth20AuthRequestParams` and `Oauth20AccessTokenRequestParams` from `Vec<Url>` to `Vec<Cow<str>>`, sent as written.
 
   An IMAP or SMTP server is asked for by its bare hostname, which is no URL ([draft-ietf-mailmaint-oauth-public](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public#section-5.2)), and a parsed URL went out with a trailing slash the server had not written.
-- **BREAKING**: Ported the coroutines onto [io-free](https://github.com/pimalaya/io-free) and io-http's exchange request. Every coroutine is now a function taking the vocabulary token (`Io<V>`, `V: Yields<HttpSend>`), the `HttpSendParams` of the request it posts and its params, returning a future that asks one `HttpSend` and completes with the response or its error, in place of a struct with `new` and `resume(Option<&[u8]>)` yielding `WantsRead` and `WantsWrite`: `Oauth20AccessTokenRequest::new(request, params)` is now `oauth20_access_token_request(io, HttpSendParams::new(request), params)`, and likewise `oauth20_access_token_refresh`, `oauth20_client_credentials_request`, `oauth20_jwt_bearer_grant_request`, `oauth20_jwt_bearer_client_credentials_request`, `oauth20_device_auth_request`, `oauth20_device_access_token_request`, `oauth20_client_register` and `oauth20_token_revoke`. The `Result`-suffixed enums are gone.
+- **BREAKING**: Ported the coroutines onto [io-free](https://github.com/io-free/io-free) and io-http's exchange request. Every coroutine is now a function taking the vocabulary token (`Io<V>`, `V: Yields<HttpSend>`), the `HttpSendParams` of the request it posts and its params, returning a future that asks one `HttpSend` and completes with the response or its error, in place of a struct with `new` and `resume(Option<&[u8]>)` yielding `WantsRead` and `WantsWrite`: `Oauth20AccessTokenRequest::new(request, params)` is now `oauth20_access_token_request(io, HttpSendParams::new(request), params)`, and likewise `oauth20_access_token_refresh`, `oauth20_client_credentials_request`, `oauth20_jwt_bearer_grant_request`, `oauth20_jwt_bearer_client_credentials_request`, `oauth20_device_auth_request`, `oauth20_device_access_token_request`, `oauth20_client_register` and `oauth20_token_revoke`. The `Result`-suffixed enums are gone.
 - **BREAKING**: Changed the send variant of every coroutine error (`SendHttpRequest`, `SendHttpRefresh`, `SendHttpRevoke`, `SendHttpRegister`) to wrap io-http's `HttpSendError` instead of `Http11SendError`: a connection that could not open is `HttpSendError::Connect`, a failure once the exchange started `Net`, an invalid request head `Send(Http11SendError::InvalidRequest)`, refused by the host (io-http's layer) before any connection.
 - **BREAKING**: Narrowed the redirect error to a 301, 302, 303, 307 or 308 whose `Location` resolves against the request URL, the target resolved; a 300, 304 or 305 is read as any error status.
 - **BREAKING**: Moved the serialization of the client registration params inside the coroutine: a failure is `Oauth20ClientRegisterError::SerializeParams`, and `Oauth20ClientStdError::SerializeClientRegisterParams` is gone.
@@ -429,23 +429,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - Added the OAuth 2.0 authorization code grant.
 
-[unreleased]: https://github.com/pimalaya/io-oauth/compare/v0.8.0..HEAD
-[0.8.0]: https://github.com/pimalaya/io-oauth/compare/v0.7.0..v0.8.0
-[0.7.0]: https://github.com/pimalaya/io-oauth/compare/v0.6.0..v0.7.0
-[0.6.0]: https://github.com/pimalaya/io-oauth/compare/v0.5.2..v0.6.0
-[0.5.2]: https://github.com/pimalaya/io-oauth/compare/v0.5.1..v0.5.2
-[0.5.1]: https://github.com/pimalaya/io-oauth/compare/v0.5.0..v0.5.1
-[0.5.0]: https://github.com/pimalaya/io-oauth/compare/v0.4.1..v0.5.0
-[0.4.1]: https://github.com/pimalaya/io-oauth/compare/v0.4.0..v0.4.1
-[0.4.0]: https://github.com/pimalaya/io-oauth/compare/v0.3.1..v0.4.0
-[0.3.1]: https://github.com/pimalaya/io-oauth/compare/v0.3.0..v0.3.1
-[0.3.0]: https://github.com/pimalaya/io-oauth/compare/v0.2.3..v0.3.0
-[0.2.3]: https://github.com/pimalaya/io-oauth/compare/v0.2.2..v0.2.3
-[0.2.2]: https://github.com/pimalaya/io-oauth/compare/v0.2.1..v0.2.2
-[0.2.1]: https://github.com/pimalaya/io-oauth/compare/v0.2.0..v0.2.1
-[0.2.0]: https://github.com/pimalaya/io-oauth/compare/v0.1.0..v0.2.0
-[0.1.0]: https://github.com/pimalaya/io-oauth/compare/v0.0.4..v0.1.0
-[0.0.4]: https://github.com/pimalaya/io-oauth/compare/v0.0.3..v0.0.4
-[0.0.3]: https://github.com/pimalaya/io-oauth/compare/v0.0.2..v0.0.3
-[0.0.2]: https://github.com/pimalaya/io-oauth/compare/v0.0.1..v0.0.2
-[0.0.1]: https://github.com/pimalaya/io-oauth/compare/root..v0.0.1
+[unreleased]: https://github.com/io-free/io-oauth/compare/v0.8.0..HEAD
+[0.8.0]: https://github.com/io-free/io-oauth/compare/v0.7.0..v0.8.0
+[0.7.0]: https://github.com/io-free/io-oauth/compare/v0.6.0..v0.7.0
+[0.6.0]: https://github.com/io-free/io-oauth/compare/v0.5.2..v0.6.0
+[0.5.2]: https://github.com/io-free/io-oauth/compare/v0.5.1..v0.5.2
+[0.5.1]: https://github.com/io-free/io-oauth/compare/v0.5.0..v0.5.1
+[0.5.0]: https://github.com/io-free/io-oauth/compare/v0.4.1..v0.5.0
+[0.4.1]: https://github.com/io-free/io-oauth/compare/v0.4.0..v0.4.1
+[0.4.0]: https://github.com/io-free/io-oauth/compare/v0.3.1..v0.4.0
+[0.3.1]: https://github.com/io-free/io-oauth/compare/v0.3.0..v0.3.1
+[0.3.0]: https://github.com/io-free/io-oauth/compare/v0.2.3..v0.3.0
+[0.2.3]: https://github.com/io-free/io-oauth/compare/v0.2.2..v0.2.3
+[0.2.2]: https://github.com/io-free/io-oauth/compare/v0.2.1..v0.2.2
+[0.2.1]: https://github.com/io-free/io-oauth/compare/v0.2.0..v0.2.1
+[0.2.0]: https://github.com/io-free/io-oauth/compare/v0.1.0..v0.2.0
+[0.1.0]: https://github.com/io-free/io-oauth/compare/v0.0.4..v0.1.0
+[0.0.4]: https://github.com/io-free/io-oauth/compare/v0.0.3..v0.0.4
+[0.0.3]: https://github.com/io-free/io-oauth/compare/v0.0.2..v0.0.3
+[0.0.2]: https://github.com/io-free/io-oauth/compare/v0.0.1..v0.0.2
+[0.0.1]: https://github.com/io-free/io-oauth/compare/root..v0.0.1
