@@ -268,6 +268,11 @@ pub enum Oauth20TokenRevokeErrorCode {
     InvalidClient,
     /// The request is malformed or missing a required parameter.
     InvalidRequest,
+    /// The token is unknown, expired or already revoked.
+    ///
+    /// Unregistered: a server should answer such a token with a success
+    /// (RFC 7009 section 2.2), and some answer this code.
+    InvalidToken,
     /// The client may not revoke tokens issued to another client.
     UnauthorizedClient,
     /// The server does not support revoking this kind of token.

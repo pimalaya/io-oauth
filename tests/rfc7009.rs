@@ -38,6 +38,24 @@ mod revoke {
         assert_eq!(err.error, Oauth20TokenRevokeErrorCode::UnsupportedTokenType);
     }
 
+    /// A token already revoked is told from a code the library ignores.
+    #[test]
+    fn a_dead_token_has_its_own_code() {
+        let code = |body: &str| match revoke(400, body) {
+            Ok(Err(err)) => err.error,
+            _ => panic!("expected error params for {body}"),
+        };
+
+        assert_eq!(
+            code(r#"{"error":"invalid_token"}"#),
+            Oauth20TokenRevokeErrorCode::InvalidToken
+        );
+        assert_eq!(
+            code(r#"{"error":"made_up"}"#),
+            Oauth20TokenRevokeErrorCode::Unknown
+        );
+    }
+
     #[test]
     fn unavailable_without_body_returns_its_status() {
         assert!(matches!(

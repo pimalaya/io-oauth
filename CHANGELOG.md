@@ -27,6 +27,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   let mut session = Oauth20Session::new(token_endpoint, client_id);
   let token = app.oauth20_access_token_refresh(&mut session, params)?;
   ```
+- **BREAKING**: Added `rfc7009::revoke::Oauth20TokenRevokeErrorCode::InvalidToken`, read as `Unknown` before.
+
+  Some servers refuse a token already expired or revoked, where [RFC 7009](https://datatracker.ietf.org/doc/html/rfc7009#section-2.2) asks for a success: a caller can now take it as done.
 
 ### Removed
 
